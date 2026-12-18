@@ -1,0 +1,16 @@
+{
+  "generation_max_tokens": 6000,
+  "hourly_generation_max_tokens": 6000,
+  "hourly_source_unit_limit": 40,
+  "input_budget_tokens": 24000,
+  "source_batch_limit": 80,
+  "source_unit_limit": 6,
+  "candidate_limit": 20,
+  "maintenance_batch_limit": 1,
+  "maintenance_reference_limit": 10,
+  "maintenance_calls_per_day": 3,
+  "max_operations": 24,
+  "max_text_chars": 200,
+  "active_target_count": 300,
+  "active_target_chars": 60000
+}

@@ -1,0 +1,100 @@
+{
+  "defaults": {
+    "window_tokens": 64000,
+    "reserve_tokens": 2048,
+    "trim_target_ratio": 0.75,
+    "max_history_messages": 160,
+    "speech_history_limit": 80,
+    "generation_max_tokens": 2500,
+    "max_rounds": 15,
+    "max_seconds": 60
+  },
+  "prompt": {
+    "related_memory": {
+      "limit": 8,
+      "max_chars": 160
+    },
+    "chat": {
+      "limit": 10,
+      "max_chars": 120,
+      "meaning_chars": 80
+    },
+    "mention_history": {
+      "user_messages": 4,
+      "role_replies": 4,
+      "max_chars": 160,
+      "meaning_chars": 80,
+      "max_total_chars": 1800
+    },
+    "events": {
+      "hours": 3,
+      "limit": 18,
+      "max_chars": 80
+    },
+    "long_memory": {
+      "limit": 18,
+      "max_chars": 0
+    },
+    "mid_memory": {
+      "limit": 50,
+      "max_chars": 0
+    },
+    "hourly_summary": {
+      "limit": 3,
+      "max_chars": 0
+    }
+  },
+  "scenes": {
+    "group": {
+      "prompt": {
+        "group_chat": {
+          "limit": 20,
+          "max_chars": 100
+        },
+        "long_memory":{
+          "limit":25
+        },
+        "hourly_summary":{
+          "limit":10
+        }
+      }
+    },
+    "group_followup": {
+      "generation_max_tokens": 1000,
+      "max_rounds": 1,
+      "prompt": {
+        "group_chat": {
+          "limit": 12,
+          "max_chars": 320
+        },
+        "own_replies": {
+          "limit": 2,
+          "max_chars": 320
+        }
+      }
+    },
+    "dialogue": {
+      "generation_max_tokens": 1600,
+      "max_rounds": 6,
+      "speech_history_limit": 80
+    },
+    "effect": {
+      "generation_max_tokens": 1200,
+      "max_rounds": 4
+    },
+    "resume": {
+      "generation_max_tokens": 1500,
+      "max_rounds": 3
+    },
+    "defer": {
+      "generation_max_tokens": 2000
+    },
+    "game": {
+      "generation_max_tokens": 2000
+    },
+    "live": {
+      "generation_max_tokens": 2000,
+      "max_rounds": 4
+    }
+  }
+}

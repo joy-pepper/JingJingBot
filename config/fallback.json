@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "scenes": ["group", "dialogue", "c2c"],
+  "generation_max_tokens": 800,
+  "max_model_calls": 2,
+  "model_timeout_seconds": 20,
+  "max_packet_chars": 3000,
+  "max_question_chars": 800,
+  "max_receipts": 6,
+  "max_receipt_chars": 200,
+  "max_output_chars": 600
+}

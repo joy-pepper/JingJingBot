@@ -1,0 +1,17 @@
+{
+  "seed": {
+    "name": "花盆",
+    "description": "种着种子的花盆，可以每天浇水，观察它慢慢长大。",
+    "image": "mod:flowerpot/pot_seed.png",
+    "uses": -1,
+    "stackable": false,
+    "amount": 1,
+    "use_effect": {
+      "mod": "flowerpot",
+      "action": "water"
+    },
+    "extraData": {
+      "waterings": 0
+    }
+  }
+}

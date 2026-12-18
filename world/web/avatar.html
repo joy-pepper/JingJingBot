@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸鲸</title>
+<style>
+  :root {
+    /* 以下为自动计算值；调参请修改下方 script 开头的 AVATAR_LAYOUT。 */
+    --bubble-padding-x: calc(var(--bubble-pad-left) + var(--bubble-pad-right));
+  }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  #stage { position: absolute; inset: 0; pointer-events: none; }
+  #char { position: absolute; right: var(--char-right); bottom: 0;
+          transform-origin: bottom right; animation: idle 3.2s ease-in-out infinite; }
+  #char img { position: absolute; inset: 0; width: 100%; height: 100%;
+              object-fit: contain; transition: opacity .45s ease; }
+  @keyframes idle { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+  /* 两种气泡共用右下角锚点，切换和流式增长均不改变该位置。 */
+  #bubble-wrap, #thinking {
+    right: var(--speech-right); bottom: var(--speech-bottom);
+  }
+  #bubble-wrap {
+    position: absolute; z-index: 2; width: max-content;
+    max-width: var(--bubble-max-width);
+    opacity: 0; visibility: hidden;
+    filter: drop-shadow(0 5px 10px rgba(25, 71, 116, .12));
+  }
+  #bubble-wrap.is-visible { opacity: 1; visibility: visible; }
+  #bubble {
+    position: relative; box-sizing: border-box;
+    padding: var(--bubble-pad-top) var(--bubble-pad-right) var(--bubble-pad-bottom) var(--bubble-pad-left);
+  }
+  #bubble-frame {
+    position: absolute; inset: 0; pointer-events: none;
+    /* 切片坐标和四角绘制尺寸均由 AVATAR_LAYOUT 生成。 */
+    border-style: solid; border-color: transparent;
+    border-width: var(--frame-top) var(--frame-right) var(--frame-bottom) var(--frame-left);
+    border-image-source: var(--bubble);
+    border-image-slice: var(--slice-top) var(--slice-right) var(--slice-bottom) var(--slice-left) fill;
+    border-image-width: var(--frame-top) var(--frame-right) var(--frame-bottom) var(--frame-left);
+    border-image-repeat: stretch;
+  }
+  #bubble-text {
+    display: block; position: relative; z-index: 1; width: max-content;
+    min-width: min(calc(var(--thinking-width) - var(--bubble-padding-x)), calc(var(--bubble-max-width) - var(--bubble-padding-x)));
+    max-width: calc(var(--bubble-max-width) - var(--bubble-padding-x));
+    max-height: var(--text-max-height); overflow: auto;
+    font: var(--bubble-font) / var(--bubble-line-height) "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #244668; white-space: pre-wrap; overflow-wrap: anywhere;
+    scrollbar-width: thin; scrollbar-color: #8dbdeb transparent;
+  }
+  #bubble-wrap.is-visible #bubble-text { pointer-events: auto; }
+  #arrow, #thinking-arrow {
+    position: absolute; z-index: 2; height: auto;
+    left: var(--tail-left); right: var(--tail-right);
+    top: calc(100% + var(--tail-gap-y)); pointer-events: none;
+  }
+  /* 尾巴与各自气泡原图使用相同的绘制比例。 */
+  #arrow { width: var(--main-tail-width); }
+  #thinking { position: absolute; z-index: 3; width: var(--thinking-width); display: none; }
+  #thinking-bubble { width: 100%; display: block; }
+  #thinking-arrow { width: var(--thinking-tail-width); }
+  @media (prefers-reduced-motion: reduce) {
+    #char { animation: none; }
+    #bubble-wrap, #char img { transition: none; }
+  }
+
+  #sound-tip { position: absolute; left: 16px; bottom: 16px; padding: 8px 14px;
+               border-radius: 20px; background: rgba(0,0,0,.55); color: #fff;
+               font: 15px system-ui; cursor: pointer; display: none; pointer-events: auto; }
+  #voice { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="thinking">
+    <img id="thinking-bubble" alt="正在思考">
+    <img id="thinking-arrow" alt="">
+  </div>
+  <div id="bubble-wrap">
+    <div id="bubble">
+      <div id="bubble-frame"></div>
+      <span id="bubble-text" tabindex="0" aria-label="对话内容"></span>
+    </div>
+    <img id="arrow" alt="">
+  </div>
+  <div id="char">
+    <img id="face-a" alt="">
+    <img id="face-b" alt="" style="opacity:0">
+  </div>
+  <div id="sound-tip">🔊 点击开启声音</div>
+  <audio id="voice"></audio>
+</div>
+<script>
+// ==================== 气泡调参区（只需修改这里） ====================
+// 长度一律填数字，单位 px；比例 .24 表示原图的 24%。修改后刷新页面。
+// 主气泡与思考气泡共用锚点；移动位置请调 position，勿分别修改 DOM 样式。
+const AVATAR_LAYOUT = {
+  bubble: {
+    artScale: .24,          // 主气泡四角与箭头的共同缩放比例；越大装饰越大
+    maxWidth: 350,          // 气泡最大总宽度；达到此宽度后换行向上增长
+    fontSize: 20,           // 普通窗口字号
+    smallFontSize: 18,      // 窄窗口字号
+    lineHeight: 1.5,        // 行高倍数
+    padding: { top: 24, right: 24, bottom: 36, left: 24 }, // 文字留白
+    maxTextHeight: 320,     // 正文最大高度；超出后框内滚动
+    minTextHeight: 24,      // 极矮窗口下正文高度下限
+  },
+  playback: {
+    maxBacklogMs: 120000,   // 待播总时长或最早一条的等待上限，单位毫秒
+    gapMs: 1200,            // 队列中两条台词之间的停顿
+  },
+  thinking: {
+    artScale: .28,          // 思考气泡与尾巴的共同缩放比例；同时决定主气泡初始宽度
+  },
+  position: {
+    desktopBottomRatio: .75, // 宽窗口：锚点离底部 = 人物高度 × 此值；越大越靠上
+    desktopGap: 82,         // 宽窗口：气泡右边到人物容器左边的距离；越大越靠左
+    stackedGap: 82,         // 窄窗口：气泡底边到人物容器顶边的距离；越大越靠上
+    screenMargin: 16,       // 窄窗口气泡右侧、最大宽度两侧及顶部预留距离
+    offsetX: 0,            // 两种气泡整体水平微调：正数向右，负数向左
+    offsetY: 0,            // 两种气泡整体垂直微调：正数向下，负数向上
+  },
+  tail: {
+    gapX: 6,               // 宽窗口：尾巴左边到气泡右边的间距
+    gapY: 6,               // 尾巴顶边到气泡底边的间距
+    stackedRight: 22,      // 窄窗口：尾巴右边向气泡右边内收多少；越大越靠左
+    offsetX: 0,            // 两种尾巴水平微调：正数向右
+    offsetY: 0,            // 两种尾巴垂直微调：正数向下
+    mainScale: 1,          // 主箭头额外缩放；1 = 与主气泡比例一致
+    thinkingScale: 0.9,      // 思考尾巴额外缩放；1 = 与思考气泡比例一致
+  },
+  responsive: {
+    smallFontBreakpoint: 600, // 窗口宽度不超过此值时使用窄窗口字号
+    stackedExtraWidth: 120,   // 窗口放不下“原始人物宽 + 气泡宽 + 此值”时改上下布局
+    characterHeightRatio: .44, // 上下布局时人物最多占窗口高度的比例
+  },
+  character: {
+    right: 18,             // 人物离窗口右侧的距离
+  },
+  // 素材参数：只在更换原图或重新选择九宫格切线时修改。
+  // slice 顺序是上、右、下、左，单位是原图像素；不随显示缩放改变。
+  assets: {
+    main: { path: 'image/avatar/bubble/main_bubble.png', width: 613, height: 353,
+      slice: { top: 175, right: 306, bottom: 175, left: 306 } },
+    mainArrow: { path: 'image/avatar/bubble/main_bubble_arrow.png', width: 180 },
+    thinking: { path: 'image/avatar/bubble/thinking_bubble.png', width: 532 },
+    thinkingArrow: { path: 'image/avatar/bubble/thinking_bubble_arrow.png', width: 230 },
+  },
+};
+// ==================== 调参区结束；以下是自动布局与交互 ====================
+
+const SPEECH_MAX_MS = Number(window.SPEECH_MAX_MS) || 40000;
+const params = new URLSearchParams(location.search);
+const TEST_MODE = params.get('test') === '1';
+const token = params.get('token') || '';
+const requestedSize = (params.get('size') || '420,420').split(',').map(Number);
+const size = [0, 1].map(i => Number.isFinite(requestedSize[i]) && requestedSize[i] > 0
+  ? Math.min(requestedSize[i], 2000) : 420);
+const FRAMES = ['face-a', 'face-b'];
+let front = 0, currentFace = 'normal';
+let faces = { normal: 'avatar/normal.png' };
+let normalTimer = null, hideTimer = null, voiceOn = false;
+const queue = [];
+let activeSpeech = null;
+let backlogTimer = null;
+let thinkingRequested = false;
+
+function enqueueSpeech(text, audioUrl, durationMs, extra = {}) {
+  // 新台词接管之前的思考状态，素材就绪后再替换已经显示的思考气泡。
+  thinkingRequested = false;
+  const estimateMs = Number(durationMs) || Math.max(1200, String(text).length * 90);
+  queue.push({ ...extra, text, audioUrl, estimateMs: Math.min(SPEECH_MAX_MS, estimateMs), queuedAt: performance.now() });
+  checkBacklog();
+  if (!activeSpeech) drainQueue();
+}
+
+function checkBacklog() {
+  clearTimeout(backlogTimer);
+  if (!queue.length) return;
+  const { maxBacklogMs, gapMs } = AVATAR_LAYOUT.playback;
+  const oldestWaitMs = performance.now() - queue[0].queuedAt;
+  const queuedMs = queue.reduce((sum, speech) => sum + speech.estimateMs + gapMs, 0) - gapMs;
+  // 用事件的预计时长提前丢弃积压，也用实际排队时间兜底。
+  if (queuedMs > maxBacklogMs || oldestWaitMs >= maxBacklogMs) {
+    queue.splice(0, queue.length - 1);
+    if (activeSpeech) activeSpeech.abort();
+    return;
+  }
+  backlogTimer = setTimeout(checkBacklog, maxBacklogMs - oldestWaitMs);
+}
+
+async function drainQueue() {
+  while (queue.length) {
+    const speech = queue.shift();
+    const controller = new AbortController();
+    activeSpeech = controller;
+    controller.speechId = speech.speechId || "";
+    checkBacklog();
+    try {
+      await showBubble(speech, queue.length >= 2, controller.signal);
+    } catch (e) {
+      console.warn('气泡播放失败', e);
+    }
+    // 页面后台的定时器可能延后，取下一条前再检查积压。
+    checkBacklog();
+  }
+  activeSpeech = null;
+  renderThinking();
+}
+
+const charEl = document.getElementById('char');
+const root = document.documentElement.style;
+const appearance = {
+  '--char-right': AVATAR_LAYOUT.character.right + 'px',
+  '--thinking-width': AVATAR_LAYOUT.assets.thinking.width * AVATAR_LAYOUT.thinking.artScale + 'px',
+  '--main-tail-width': AVATAR_LAYOUT.assets.mainArrow.width * AVATAR_LAYOUT.bubble.artScale * AVATAR_LAYOUT.tail.mainScale + 'px',
+  '--thinking-tail-width': AVATAR_LAYOUT.assets.thinkingArrow.width * AVATAR_LAYOUT.thinking.artScale * AVATAR_LAYOUT.tail.thinkingScale + 'px',
+  '--bubble-line-height': AVATAR_LAYOUT.bubble.lineHeight,
+  '--tail-gap-y': (AVATAR_LAYOUT.tail.gapY + AVATAR_LAYOUT.tail.offsetY) + 'px',
+};
+for (const side of ['top', 'right', 'bottom', 'left']) {
+  appearance['--bubble-pad-' + side] = AVATAR_LAYOUT.bubble.padding[side] + 'px';
+  appearance['--slice-' + side] = AVATAR_LAYOUT.assets.main.slice[side];
+  appearance['--frame-' + side] = AVATAR_LAYOUT.assets.main.slice[side] * AVATAR_LAYOUT.bubble.artScale + 'px';
+}
+for (const [name, value] of Object.entries(appearance)) root.setProperty(name, String(value));
+
+function layout() {
+  const { bubble, position, tail, responsive, character } = AVATAR_LAYOUT;
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  const bubbleWidth = Math.min(bubble.maxWidth, Math.max(0, vw - position.screenMargin * 2));
+  const stacked = vw < size[0] + bubbleWidth + responsive.stackedExtraWidth;
+  const scale = Math.max(0, Math.min(1, (vw - character.right * 2) / size[0],
+    (stacked ? vh * responsive.characterHeightRatio : vh - position.screenMargin) / size[1]));
+  const charWidth = size[0] * scale;
+  const charHeight = size[1] * scale;
+  charEl.style.width = charWidth + 'px';
+  charEl.style.height = charHeight + 'px';
+  const bottom = (stacked ? charHeight + position.stackedGap
+    : charHeight * position.desktopBottomRatio) - position.offsetY;
+  const right = (stacked ? position.screenMargin
+    : charWidth + character.right + position.desktopGap) - position.offsetX;
+  const paddingY = bubble.padding.top + bubble.padding.bottom;
+  root.setProperty('--bubble-font', (vw <= responsive.smallFontBreakpoint ? bubble.smallFontSize : bubble.fontSize) + 'px');
+  root.setProperty('--bubble-max-width', bubbleWidth + 'px');
+  root.setProperty('--tail-left', stacked ? 'auto' : 'calc(100% + ' + (tail.gapX + tail.offsetX) + 'px)');
+  root.setProperty('--tail-right', stacked ? (tail.stackedRight - tail.offsetX) + 'px' : 'auto');
+  root.setProperty('--text-max-height', Math.max(bubble.minTextHeight,
+    Math.min(bubble.maxTextHeight, vh - bottom - paddingY - position.screenMargin)) + 'px');
+  root.setProperty('--speech-right', right + 'px');
+  root.setProperty('--speech-bottom', bottom + 'px');
+}
+layout();
+window.addEventListener('resize', layout);
+
+function asset(p) {
+  return '/api/asset?token=' + encodeURIComponent(token) + '&path=' + encodeURIComponent(p);
+}
+
+const bubbleFrameImage = new Image();
+bubbleFrameImage.src = asset(AVATAR_LAYOUT.assets.main.path);
+document.getElementById('bubble').style.setProperty('--bubble', 'url("' + bubbleFrameImage.src + '")');
+const arrowImage = document.getElementById('arrow');
+arrowImage.src = asset(AVATAR_LAYOUT.assets.mainArrow.path);
+// 首次显示前解码边框与箭头，避免文字先出现、装饰随后闪入。
+const bubbleAssetsReady = Promise.all([bubbleFrameImage, arrowImage].map(img => img.decode().catch(() => {})));
+const thinkingImages = [document.getElementById('thinking-bubble'), document.getElementById('thinking-arrow')];
+thinkingImages[0].src = asset(AVATAR_LAYOUT.assets.thinking.path);
+thinkingImages[1].src = asset(AVATAR_LAYOUT.assets.thinkingArrow.path);
+const thinkingAssetsReady = Promise.all(thinkingImages.map(img => img.decode().catch(() => {})));
+
+function setFace(name) {
+  if (!faces[name]) name = 'normal';
+  const frontEl = document.getElementById(FRAMES[front]);
+  const backEl = document.getElementById(FRAMES[1 - front]);
+  backEl.src = asset(faces[name]);
+  backEl.style.opacity = '1';
+  frontEl.style.opacity = '0';
+  front = 1 - front;
+  currentFace = name;
+  if (name !== 'normal') {
+    clearTimeout(normalTimer);
+    normalTimer = setTimeout(function () { setFace('normal'); }, 12000);
+  }
+}
+
+function showThinking(on) {
+  thinkingRequested = on;
+  return renderThinking();
+}
+
+async function renderThinking() {
+  const thinking = document.getElementById('thinking');
+  if (!thinkingRequested) {
+    thinking.style.display = 'none';
+    return;
+  }
+  // 思考状态只在没有正在播放或待播的台词时显示，不打断字幕和语音。
+  if (activeSpeech || queue.length) return;
+  await thinkingAssetsReady;
+  if (!thinkingRequested || activeSpeech || queue.length) return;
+  clearTimeout(hideTimer);
+  document.getElementById('bubble-wrap').classList.remove('is-visible');
+  thinking.style.display = 'block';
+}
+
+async function showBubble({ text, audioUrl, speechId, timings }, rush, signal) {
+  if (signal.aborted) return;
+  const wrap = document.getElementById('bubble-wrap');
+  const box = document.getElementById('bubble-text');
+  const thinking = document.getElementById('thinking');
+  clearTimeout(hideTimer);
+  text = String(text ?? '');
+  // 按可见字符切分，避免 emoji 在打字时显示半个字符。
+  const characters = typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(text), s => s.segment)
+    : Array.from(text);
+
+  let cancel;
+  const cancelled = new Promise(resolve => { cancel = resolve; });
+  signal.addEventListener('abort', cancel, { once: true });
+  let typingTimer, speechTimer, gapTimer, finishTyping;
+  try {
+    await Promise.race([bubbleAssetsReady, cancelled]);
+    if (signal.aborted) return;
+    thinking.style.display = 'none';
+    const hasText = Boolean(text.trim());
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    wrap.classList.toggle('is-visible', hasText);
+    if (hasText) {
+      // 首字和边框同一帧显示，保留原位替换效果。
+      box.textContent = reducedMotion ? text : characters[0];
+      box.scrollTop = 0;
+    }
+
+    const typedDone = new Promise(resolve => {
+      finishTyping = () => {
+        clearInterval(typingTimer);
+        resolve();
+      };
+      if (!hasText || reducedMotion || characters.length <= 1) {
+        finishTyping();
+        return;
+      }
+      if (speechId && timings && timings.length) {
+        typingTimer = setInterval(() => {
+          const position = document.getElementById('voice').currentTime;
+          let end = 0;
+          for (const word of timings) if (word.start <= position) end = Math.max(end, word.text_end);
+          box.textContent = text.slice(0, end);box.scrollTop = box.scrollHeight;
+        }, 40);
+        return;
+      }
+      let i = 1;
+      const step = Math.max(26, Math.min(65, 2400 / Math.max(6, characters.length)));
+      typingTimer = setInterval(() => {
+        box.textContent += characters[i++];
+        box.scrollTop = box.scrollHeight;
+        if (i >= characters.length) finishTyping();
+      }, step);
+    });
+    const audioDone = audioUrl ? playAudio(audioUrl, speechId) : Promise.resolve();
+    if (speechId && timings && timings.length) audioDone.then(result => {
+      if (result?.kind === 'completed') box.textContent = text;
+      finishTyping();
+    });
+    const timedOut = new Promise(resolve => {
+      speechTimer = setTimeout(resolve, SPEECH_MAX_MS);
+    });
+    // 超时或追赶最新台词时一起结束文字和语音，释放串行队列。
+    const completed = await Promise.race([
+      Promise.all([typedDone, audioDone]).then(() => true),
+      timedOut,
+      cancelled,
+    ]);
+    clearTimeout(speechTimer);
+    if (!completed || signal.aborted) {
+      stopAudio();
+      wrap.classList.remove('is-visible');
+      return;
+    }
+    if (!TEST_MODE && hasText) {
+      const readingTime = rush ? 2000 : Math.max(6000, Math.min(30000, characters.length * 180));
+      hideTimer = setTimeout(() => wrap.classList.remove('is-visible'), readingTime);
+    }
+    if (queue.length) {
+      await Promise.race([
+        new Promise(resolve => { gapTimer = setTimeout(resolve, AVATAR_LAYOUT.playback.gapMs); }),
+        cancelled,
+      ]);
+    }
+  } finally {
+    if (finishTyping) finishTyping();
+    clearTimeout(speechTimer);
+    clearTimeout(gapTimer);
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+let audioCancel = null;
+
+let currentAudioId = '';
+let playerSocket = null;
+let playerActive = false;
+function playbackReport(kind, id, error='') {
+  if (!id || playerSocket?.readyState !== WebSocket.OPEN) return;
+  const voice = document.getElementById('voice');
+  playerSocket.send(JSON.stringify({type:kind,speech_id:id,
+    position:Number.isFinite(voice.currentTime)?voice.currentTime:0,
+    duration:Number.isFinite(voice.duration)?voice.duration:0,error}));
+}
+function playAudio(url, speechId='') {
+  return new Promise(resolve => {
+    const voice = document.getElementById('voice');
+    voice.src = url; currentAudioId = speechId;
+    let done = false, timer;
+    const finish = (kind='stopped', error='') => {
+      if (done) return;
+      done = true;clearInterval(timer);
+      playbackReport(kind,speechId,error);
+      audioCancel = null;voice.onended = null;voice.onerror = null;voice.ontimeupdate = null;
+      if (currentAudioId === speechId) currentAudioId = '';
+      resolve({kind});
+    };
+    voice.onended = () => finish('completed');
+    voice.onerror = () => finish('failed','浏览器音频加载或解码失败');
+    audioCancel = () => finish('stopped');
+    voice.play().then(() => {
+      if (done) return;
+      playbackReport('started',speechId);
+      voice.ontimeupdate=()=>playbackReport('progress',speechId);
+      timer=setInterval(()=>playbackReport('progress',speechId),100);
+    }).catch(() => {
+      if (done) return;
+      document.getElementById('sound-tip').style.display = 'block';
+      finish('failed','浏览器未允许播放声音，请点击页面启用声音');
+    });
+  });
+}
+function connectPlayer() {
+  const scheme=location.protocol==='https:'?'wss://':'ws://';
+  const socket=new WebSocket(scheme+location.host+'/api/speech/player?token='+encodeURIComponent(token));
+  playerSocket=socket;
+  socket.onmessage=event=>{
+    let command;try{command=JSON.parse(event.data)}catch{return}
+    if(command.type==='player'){playerActive=!!command.active;return;}
+    if(command.type==='play'){
+      queue.splice(0);if(activeSpeech)activeSpeech.abort();
+      const audio='/api/audio?token='+encodeURIComponent(token)+'&path='+encodeURIComponent(command.audio);
+      enqueueSpeech(command.text,audio,command.duration*1000,{speechId:command.speech_id,timings:command.timings});
+    }
+    if(command.type==='stop'){
+      for(let i=queue.length-1;i>=0;i--)if(queue[i].speechId===command.speech_id)queue.splice(i,1);
+      if(activeSpeech?.speechId===command.speech_id)activeSpeech.abort();
+      if(currentAudioId===command.speech_id)stopAudio();
+      else if(playerSocket.readyState===WebSocket.OPEN)playerSocket.send(JSON.stringify({type:'stopped',speech_id:command.speech_id,position:0,duration:0}));
+    }
+  };
+  socket.onclose=()=>{
+    if(playerSocket!==socket)return;
+    playerActive=false;queue.splice(0);if(activeSpeech)activeSpeech.abort();stopAudio();
+    setTimeout(connectPlayer,2000);
+  };
+}
+connectPlayer();
+
+function stopAudio() {
+  const voice = document.getElementById('voice');
+  if (audioCancel) audioCancel();
+  voice.pause();
+  // 清掉旧源，避免点开启声音时重新播放被丢弃的音频。
+  voice.removeAttribute('src');
+  voice.load();
+}
+
+function unlockVoice() {
+  voiceOn = true;
+  const voice = document.getElementById('voice');
+  voice.muted = false;
+  voice.play().catch(function () {});
+  document.getElementById('sound-tip').style.display = 'none';
+}
+document.body.addEventListener('click', unlockVoice);
+
+async function sync() {
+  try {
+    const r = await fetch('/api/faces?token=' + encodeURIComponent(token));
+    const data = await r.json();
+    if (data && data.faces) faces = data.faces;
+  } catch (e) { }
+  setFace('normal');
+}
+
+if (params.get('test') === '1') {
+  setTimeout(function () { enqueueSpeech('测试气泡，能看到吗？能看到就说明布局对了。', ''); }, 800);
+}
+
+sync().then(function () {
+  const es = new EventSource('/api/scene/events?token=' + encodeURIComponent(token));
+  es.onmessage = function (m) {
+    let ev;
+    try { ev = JSON.parse(m.data); } catch (e) { return; }
+    if (ev.type === 'speech_stop') {
+      if(activeSpeech?.speechId===ev.speech_id)activeSpeech.abort();
+    }
+    if (ev.type === 'speak' && !(ev.managed && ev.backend==='avatar' && playerActive)) {
+      const audio = ev.audio ? ('/api/audio?token=' + encodeURIComponent(token) +
+                                '&path=' + encodeURIComponent(ev.audio)) : '';
+      enqueueSpeech(ev.text || '', audio, ev.ms, {speechId:ev.managed?ev.speech_id:''});
+    }
+    // 表情是独立的画面状态，不占用台词队列。
+    if (ev.type === 'face') setFace(ev.face || 'normal');
+    if (ev.type === 'thinking') showThinking(!!ev.on);
+  };
+  es.onerror = function () { setTimeout(sync, 3000); };
+});
+</script>
+</body>
+</html>

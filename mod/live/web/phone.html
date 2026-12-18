@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>直播手机</title>
+<style>
+  html, body { margin: 0; width: var(--canvas-width); height: var(--canvas-height); background: transparent; overflow: hidden; }
+  #phone { position: absolute; left: 0; top: 0; width: var(--canvas-width); height: var(--canvas-height); transform: translateX(112%);
+           transition: transform .38s cubic-bezier(.2,.8,.2,1); }
+  #phone.on { transform: translateX(0); }
+  #frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #name {
+    position: absolute; left: var(--name-left); top: var(--name-top); width: var(--name-width); height: var(--name-height);
+    text-align: center;
+    font: 600 var(--name-font)/var(--name-height) "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #2c4a6b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #messages {
+    position: absolute; left: var(--messages-left); top: var(--messages-top);
+    width: var(--messages-width); height: var(--messages-height);
+    box-sizing: border-box;
+    padding: var(--messages-pad-top) var(--messages-pad-right) var(--messages-pad-bottom) var(--messages-pad-left);
+    display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto;
+    scrollbar-width: none;
+  }
+  #messages::-webkit-scrollbar { display: none; }
+  #message-stack {
+    display: flex; flex-direction: column; flex: 0 0 auto;
+    margin-top: auto; gap: var(--bubble-gap);
+  }
+  .row { display: flex; width: 100%; min-width: 0; flex: 0 0 auto; }
+  .row.them { justify-content: flex-start; }
+  .row.me { justify-content: flex-end; }
+  .bubble {
+    position: relative; box-sizing: border-box; width: fit-content; min-width: var(--bubble-min-width);
+    max-width: min(100%, var(--bubble-max-width));
+    padding: var(--bubble-pad-top) var(--bubble-pad-right) var(--bubble-pad-bottom) var(--bubble-pad-left);
+    font: 400 var(--bubble-font)/var(--bubble-line) "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: #23425f; white-space: pre-wrap; overflow-wrap: anywhere;
+    isolation: isolate;
+  }
+  .bubble::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    box-sizing: border-box; border-style: solid; border-color: transparent;
+    border-width: var(--frame-top) var(--frame-right) var(--frame-bottom) var(--frame-left);
+    border-image-source: var(--bubble);
+    border-image-slice: var(--slice-top) var(--slice-right) var(--slice-bottom) var(--slice-left) fill;
+    border-image-width: var(--frame-top) var(--frame-right) var(--frame-bottom) var(--frame-left);
+    border-image-repeat: stretch;
+  }
+  .row.new .bubble {
+    animation: rise var(--bubble-anim) ease-out both;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .row.new .bubble { animation: none; }
+    #phone { transition: none; }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(var(--bubble-rise)); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  #empty { position: absolute; left: var(--messages-left); top: var(--empty-top); width: var(--messages-width); text-align: center;
+           font: 20px "Microsoft YaHei"; color: rgba(60,90,120,.35); display: none; }
+</style>
+</head>
+<body>
+<div id="phone">
+  <img id="frame" alt="">
+  <div id="name"></div>
+  <div id="messages"></div>
+  <div id="empty">还没有消息</div>
+</div>
+<script>
+// ==================== 手机聊天调参区（修改后刷新页面） ====================
+// 长度填数字，单位 px；坐标对应 1086×1448 的手机原图，不是截图缩放后的坐标。
+const PHONE_LAYOUT = {
+  canvas: { width: 1086, height: 1448 },
+  messages: {
+    left: 200, right: 840, top: 370, bottom: 1036, // 消息有效包围盒；宽高自动相减
+    inset: { top: 4, right: 0, bottom: 4, left: 0 }, // 边缘留白；左右 0 表示贴齐包围盒
+  },
+  bubble: {
+    artScale: .16,           // 九宫格四角的绘制比例；越大装饰越大
+    maxWidth: 500,           // 包含内边距的最大总宽度，自动限制在消息区以内
+    minWidth: 108,           // 短消息总宽度下限，避免四角被压扁
+    fontSize: 35, lineHeight: 1.4,
+    padding: { top: 14, right: 18, bottom: 24, left: 18 }, // 文字到框边的留白
+    gap: 14,                // 上下消息间距
+    animationMs: 220,        // 新消息入场时长；0 = 立即显示
+    rise: 10,               // 新消息上浮距离；0 = 不上浮
+  },
+  name: { left: 174, top: 246, width: 699, height: 91, fontSize: 44 },
+  empty: { bottomGap: 136 }, // 空消息提示距有效包围盒底边的距离
+  assets: {
+    frame: 'mod:live/message_phone_origin.png',
+    bubble: 'avatar/bubble/main_bubble.png', // 原图 613×353
+    // 九宫格切片，单位是原图像素；顺序为上、右、下、左。
+    slice: { top: 175, right: 306, bottom: 175, left: 306 },
+  },
+};
+// ==================== 调参区结束 ====================
+
+const params = new URLSearchParams(location.search);
+const token = params.get('token') || '';
+const TEST = params.get('test') === '1';
+const phone = document.getElementById('phone');
+const frame = document.getElementById('frame');
+const nameEl = document.getElementById('name');
+const list = document.getElementById('messages');
+const emptyEl = document.getElementById('empty');
+let hideTimer = null;
+let hideAfter = 25;
+let currentUser = '';
+
+function asset(p) {
+  return '/api/asset?token=' + encodeURIComponent(token) + '&path=' + encodeURIComponent(p);
+}
+const root = document.documentElement.style;
+const { canvas, messages: area, bubble: bubbleStyle, name: nameStyle } = PHONE_LAYOUT;
+const css = {
+  '--canvas-width': canvas.width + 'px', '--canvas-height': canvas.height + 'px',
+  '--messages-left': area.left + 'px', '--messages-top': area.top + 'px',
+  '--messages-width': (area.right - area.left) + 'px',
+  '--messages-height': (area.bottom - area.top) + 'px',
+  '--bubble-min-width': Math.min(bubbleStyle.minWidth,
+    area.right - area.left - area.inset.left - area.inset.right, bubbleStyle.maxWidth) + 'px',
+  '--bubble-max-width': bubbleStyle.maxWidth + 'px',
+  '--bubble-font': bubbleStyle.fontSize + 'px', '--bubble-line': bubbleStyle.lineHeight,
+  '--bubble-gap': bubbleStyle.gap + 'px', '--bubble-anim': bubbleStyle.animationMs + 'ms',
+  '--bubble-rise': bubbleStyle.rise + 'px',
+  '--name-left': nameStyle.left + 'px', '--name-top': nameStyle.top + 'px',
+  '--name-width': nameStyle.width + 'px', '--name-height': nameStyle.height + 'px',
+  '--name-font': nameStyle.fontSize + 'px', '--empty-top': (area.bottom - PHONE_LAYOUT.empty.bottomGap) + 'px',
+  '--bubble': 'url("' + asset(PHONE_LAYOUT.assets.bubble) + '")',
+};
+for (const side of ['top', 'right', 'bottom', 'left']) {
+  css['--messages-pad-' + side] = area.inset[side] + 'px';
+  css['--bubble-pad-' + side] = bubbleStyle.padding[side] + 'px';
+  css['--slice-' + side] = PHONE_LAYOUT.assets.slice[side];
+  css['--frame-' + side] = PHONE_LAYOUT.assets.slice[side] * bubbleStyle.artScale + 'px';
+}
+for (const [name, value] of Object.entries(css)) root.setProperty(name, String(value));
+frame.src = asset(PHONE_LAYOUT.assets.frame);
+
+function show() {
+  phone.classList.add('on');
+  resetHide();
+}
+function resetHide() {
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(function () { phone.classList.remove('on'); }, hideAfter * 1000);
+}
+function render(messages, reset = false) {
+  const previous = reset ? [] : Array.from(list.querySelectorAll('.row'));
+  const stack = list.querySelector('#message-stack') || document.createElement('div');
+  stack.id = 'message-stack';
+  const rows = (messages || []).map(function (m, index) {
+    const who = m.who === 'me' ? 'me' : 'them';
+    const text = String(m.text ?? '');
+    const oldRow = previous[index];
+    // 未变的消息保留原节点，不重复播放入场动画。
+    if (oldRow && oldRow.dataset.who === who && oldRow.textContent === text) return oldRow;
+    const row = document.createElement('div');
+    row.className = 'row ' + who + ' new';
+    row.dataset.who = who;
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    bubble.textContent = text;
+    bubble.addEventListener('animationend', () => row.classList.remove('new'), { once: true });
+    row.appendChild(bubble);
+    return row;
+  });
+  // 只插入、移除有变化的行，已有节点不脱离文档，避免重播动画。
+  rows.forEach((row, index) => {
+    if (stack.children[index] !== row) stack.insertBefore(row, stack.children[index] || null);
+  });
+  while (stack.children.length > rows.length) stack.lastElementChild.remove();
+  if (!stack.parentNode) list.appendChild(stack);
+  list.scrollTop = list.scrollHeight;
+  emptyEl.style.display = rows.length ? 'none' : 'block';
+}
+
+function apply(user, messages) {
+  const changedUser = (user || '') !== currentUser;
+  currentUser = user || '';
+  nameEl.textContent = currentUser || '聊天';
+  render(messages, changedUser);
+  show();
+}
+
+if (TEST) {
+  apply('测试人员1', [
+    { who: 'them', text: '鲸鲸在吗？' },
+    { who: 'me', text: '在呀，怎么啦' },
+    { who: 'them', text: '今天直播到几点呀' },
+  ]);
+} else {
+  fetch('/api/mod/live/phone_state?token=' + encodeURIComponent(token))
+    .then(function (r) { return r.json(); })
+    .then(function (s) {
+      if (s && s.user && s.messages && s.messages.length) apply(s.user, s.messages);
+    }).catch(function () { });
+
+  const es = new EventSource('/api/scene/events?token=' + encodeURIComponent(token));
+  es.onmessage = function (m) {
+    try {
+      const ev = JSON.parse(m.data);
+      if (ev.type !== 'phone') return;
+      hideAfter = ev.hide_after || hideAfter;
+      apply(ev.user, ev.messages);
+    } catch (e) { }
+  };
+  es.onerror = function () { setTimeout(function () { location.reload(); }, 5000); };
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>World 聊天</title>
+<style>
+body{font:16px system-ui;background:#10141c;color:#eef2ff;margin:0}
+main{max-width:840px;margin:auto;padding:16px;display:grid;gap:14px;box-sizing:border-box;height:100dvh;grid-template-rows:auto 1fr auto auto}
+header,form{display:flex;gap:10px;align-items:center}header form{margin-left:auto}
+#messages{border:1px solid #364256;border-radius:10px;padding:12px;overflow:auto;min-height:0}
+p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+input,button{font:inherit;padding:9px;border-radius:6px;border:1px solid #64748b}
+input{flex:1;min-width:0}button{background:#bfdbfe;color:#15223a;cursor:pointer}
+</style>
+<main>
+<header><strong>World 聊天</strong><span id="connection" role="status">连接中…</span>
+<form action="/logout" method="post"><button>退出登录</button></form></header>
+<div id="messages" role="log" aria-live="polite"></div>
+<form id="composer"><input name="text" aria-label="消息" placeholder="输入消息" required maxlength="4000">
+<button>发送</button></form><div id="error" role="status"></div>
+</main>
+<script>
+const messages = document.getElementById('messages');
+const statusLine = document.getElementById('connection');
+const errorLine = document.getElementById('error');
+function add(who, text) {
+  const row = document.createElement('p');
+  row.textContent = who + '：' + text;
+  messages.append(row);
+  messages.scrollTop = messages.scrollHeight;
+}
+async function connect() {
+  try {
+    const response = await fetch('/api/history');
+    if (response.status === 401) { location.assign('/login'); return; }
+    if (!response.ok) throw Error('读取聊天记录失败');
+    const history = await response.json();
+    for (const row of history.items) add(row.who, row.text);
+    const stream = new EventSource('/events');
+    stream.onopen = () => statusLine.textContent = '已连接';
+    stream.onerror = () => statusLine.textContent = '连接断开，正在重连';
+    stream.onmessage = event => {
+      const data = JSON.parse(event.data);
+      if (data.type === 'say') add('鲸鲸', data.text);
+    };
+  } catch (error) {
+    errorLine.textContent = error.message;
+  }
+}
+document.getElementById('composer').addEventListener('submit', async event => {
+  event.preventDefault();
+  const input = event.currentTarget.elements.text;
+  const button = event.currentTarget.querySelector('button');
+  const text = input.value.trim();
+  if (!text) return;
+  button.disabled = true;
+  errorLine.textContent = '';
+  try {
+    const response = await fetch('/api/say', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text})
+    });
+    if (response.status === 401) { location.assign('/login'); return; }
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw Error(error.error || '发送失败');
+    }
+    add('我', text);
+    if (input.value.trim() === text) input.value = '';
+  } catch (error) {
+    errorLine.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+connect();
+</script></html>

@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>游戏调试台</title>
+<style>
+:root{color-scheme:dark;--canvas:#10141c;--panel:#171d28;--well:#0d1118;--line:#303a4b;--text:#e8edf7;--muted:#9cabc2;--accent:#88aaff}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--canvas);color:var(--text);font:14px/1.6 "Segoe UI",system-ui,sans-serif}
+.shell{max-width:1480px;margin:auto;padding:22px clamp(12px,3vw,36px)}
+header{border-bottom:1px solid var(--line)}
+.heading,.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.heading{justify-content:space-between;margin-bottom:14px}
+h1{font-size:24px;margin:0;font-weight:650}.badge{padding:3px 10px;border-radius:99px;background:#242d3d;color:var(--muted);font-size:12px}
+.badge.ok{background:#1d3e33;color:#a4edc6}.badge.bad{background:#472630;color:#ffb6bf}.badge.warn{background:#413620;color:#ffe099}
+.toolbar label{font-weight:600;margin-right:2px}.toolbar select{min-width:170px;max-width:100%}
+main{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:16px}
+.stack{display:grid;gap:16px;align-content:start;min-width:0}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.panel-head{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:10px}
+h2{font-size:15px;margin:0;font-weight:650}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 Consolas,"Microsoft YaHei",monospace}
+pre,.well{background:var(--well);border:1px solid var(--line);border-radius:7px;padding:10px}
+#frame{min-height:220px;max-height:55vh;overflow:auto}#raw,#log{max-height:30vh;overflow:auto;color:#b8c6de}
+textarea,select,button{background:#202a3a;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:7px 10px;font:inherit}
+textarea{display:block;width:100%;min-height:118px;resize:vertical;background:var(--well);font:13px/1.5 Consolas,monospace;margin:6px 0 10px}
+button{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled,select:disabled{opacity:.48;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.primary{background:#29477f;border-color:#4b6aa4}
+.meta{color:var(--muted);font-size:12px}#connectionDetail{margin:8px 0 0}
+#templates{margin:0 0 10px}.template{font:12px/1.4 Consolas,"Microsoft YaHei",monospace;overflow-wrap:anywhere;max-width:100%}
+#result{min-height:2.7em;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:10px;font-size:13px}
+#result.ok{color:#a4edc6}#result.warn{color:#ffe099}#result.bad{color:#ffb6bf}
+details>summary{cursor:pointer}details>pre{margin-top:8px}
+@media(max-width:820px){main{grid-template-columns:1fr}#frame{min-height:150px;max-height:42vh}}
+#party{margin:12px 0}
+.party-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+.party-card{min-width:0;padding:9px 10px;background:#101722;border:1px solid #304056;border-radius:8px;overflow-wrap:anywhere}
+.party-card.local{border-color:#547fb8}
+.party-card.downed{border-color:#7c424f}
+.party-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 7px}
+.party-slot{font:600 12px Consolas,monospace;color:#99c2ff}
+.party-tag{font-size:11px;color:#9ec5ff}.party-tag.danger-text{color:#ffa8b2}
+.party-role,.party-resource,.party-pet{color:#b7c5da;font-size:12px}
+.party-stats{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px}
+.party-stat{font-size:12px;color:#9aabc3}.party-stat strong{color:#e8edf7;font-variant-numeric:tabular-nums}
+.party-powers{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.party-power{padding:1px 5px;border-radius:4px;background:#1d352d;color:#b2e6cc;font-size:11px}
+.party-power.debuff{background:#422b38;color:#ffc2cc}
+.party-resource,.party-pet{margin-top:4px}.party-pet summary{cursor:pointer}
+</style>
+</head>
+<body>
+<header>
+  <div class="shell">
+    <div class="heading"><h1>游戏调试台</h1><span id="state" class="badge" role="status">未连接</span></div>
+    <div class="toolbar row">
+      <label for="game">游戏</label>
+      <select id="game" disabled><option>读取游戏列表…</option></select>
+      <button id="connect" class="primary" disabled>连接</button>
+      <button id="start" disabled>开始测试</button>
+      <button id="disconnect" disabled>断开</button>
+    </div>
+    <p class="meta" id="connectionDetail">手动操作使用独立调试连接，不触发模型决策。</p>
+  </div>
+</header>
+<main class="shell">
+  <div class="stack">
+    <section>
+      <div class="panel-head"><h2>游戏画面</h2><button id="snapshot" disabled>请求画面</button></div>
+      <div id="party" hidden>
+        <h2>队伍 · 友方目标</h2>
+        <div id="partyCards" class="party-grid"></div>
+      </div>
+      <pre id="frame">连接并开始测试后显示画面。</pre>
+    </section>
+    <section><details><summary>原始 frame</summary><pre id="raw">暂无画面</pre></details></section>
+  </div>
+  <div class="stack">
+    <section>
+      <div class="panel-head"><h2>操作输入</h2></div>
+      <div class="row" id="templates" aria-label="当前操作示例" hidden></div>
+      <label class="meta" for="box">Input JSON · 点击示例填入，可编辑后发送</label>
+      <textarea id="box" placeholder='{"action":"…"}' spellcheck="false"></textarea>
+      <button id="sendInput" class="primary" disabled>发送 input</button>
+      <div id="result" class="well meta" role="status">等待操作</div>
+    </section>
+    <section>
+      <div class="panel-head"><h2>消息日志</h2><button id="clearLog">清空</button></div>
+      <pre id="log">暂无消息</pre>
+    </section>
+  </div>
+</main>
+<script>
+let ws = null;
+let lastParty = '';
+let connected = false;
+let started = false;
+let currentFrame = null;
+let pending = '';
+let timer;
+let gameTimeout = 22000;
+let failure = false;
+let gameList = [];
+const lines = [];
+const $ = id => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const token = query.get('token');
+
+function writeLog(message) {
+  lines.push('[' + new Date().toLocaleTimeString() + '] ' + String(message).slice(0, 2500));
+  if (lines.length > 150) lines.shift();
+  $('log').textContent = lines.join('\n');
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function setState(text, cls = '') { $('state').textContent = text; $('state').className = 'badge ' + cls; }
+function setResult(text, cls = '') { $('result').textContent = text; $('result').className = 'well ' + cls; }
+function updateButtons() {
+  $('game').disabled = Boolean(ws) || !gameList.length;
+  $('connect').disabled = Boolean(ws) || !$('game').value || !gameList.length;
+  $('disconnect').disabled = !ws;
+  $('start').disabled = !connected || started;
+  $('snapshot').disabled = !connected || !started || Boolean(pending && pending !== 'frame');
+  $('sendInput').disabled = !connected || !started || !currentFrame || currentFrame.awaiting_input === false || Boolean(pending);
+}
+function waitFor(next, timeout = gameTimeout) {
+  clearTimeout(timer);
+  pending = next;
+  if (next) timer = setTimeout(() => {
+    pending = '';
+    currentFrame = null;
+    setResult('还没收到游戏响应。可以请求画面确认当前状态。', 'warn');
+    updateButtons();
+  }, timeout);
+  updateButtons();
+}
+function send(message) {
+  if (!connected || ws?.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify(message));
+  writeLog('→ ' + JSON.stringify(message));
+}
+async function loadGames() {
+  try {
+    const response = await fetch('/api/mod/game/status', {headers: token ? {'X-Token': token} : {}, cache: 'no-store'});
+    if (response.status === 403) throw new Error('页面认证已失效，请使用带 Web Token 的链接。');
+    if (!response.ok) throw new Error('无法读取游戏配置。');
+    const data = await response.json();
+    gameList = Array.isArray(data.games) ? data.games : [];
+    $('game').replaceChildren(...gameList.map(game => {
+      const option = node('option', game.name || game.id);
+      option.value = game.id;
+      return option;
+    }));
+    const preferred = query.get('game') || data.game;
+    if (gameList.some(game => game.id === preferred)) $('game').value = preferred;
+    if (!gameList.length) $('game').append(node('option', '暂无已配置游戏'));
+  } catch (error) {
+    $('game').replaceChildren(node('option', '游戏列表不可用'));
+    setResult(error.message, 'bad');
+  }
+  updateButtons();
+}
+function connect() {
+  const game = gameList.find(game => game.id === $('game').value);
+  if (!game || ws) return;
+  gameTimeout = (Number(game.input_timeout) || 20) * 1000 + 2000;
+  const url = new URL('/game/debug', location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('game', game.id);
+  if (token) url.searchParams.set('token', token);
+  failure = false;
+  currentFrame = null;
+  $('box').value = '';
+  $('frame').textContent = '等待游戏画面…';
+  $('raw').textContent = '暂无画面';
+  renderParty(null);
+  renderTemplates([]);
+  const socket = new WebSocket(url);
+  ws = socket;
+  setState('连接中', 'warn');
+  setResult('正在连接 ' + game.name + '…');
+  updateButtons();
+  socket.onmessage = ({data}) => { if (ws === socket) receive(data); };
+  socket.onerror = () => {
+    if (ws !== socket) return;
+    failure = true;
+    setState('连接失败', 'bad');
+    setResult('无法连接调试服务。请确认 QQBot 已加载调试接口。', 'bad');
+  };
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
+    connected = started = false;
+    waitFor('');
+    if (!failure && $('state').textContent !== '测试结束') setState('已断开');
+    writeLog('× 连接已关闭');
+  };
+}
+function receive(raw) {
+  let message;
+  try { message = JSON.parse(raw); } catch { writeLog('← 非 JSON ' + raw); return; }
+  if (!message || typeof message !== 'object') { writeLog('← ' + raw); return; }
+  switch (message.type) {
+    case 'debug_connected':
+      connected = true;
+      setState('已连接', 'ok');
+      setResult('连接成功，可以开始测试。');
+      writeLog('← 调试连接已建立');
+      break;
+    case 'frame': {
+      if (pending === 'start' || (pending === 'frame' && message.awaiting_input !== false)) waitFor('');
+      render(message);
+      const phase = message.screen || (typeof message.state === 'string' ? message.state : '');
+      const details = [phase, message.awaiting_reason, message.decision_round, message.decision_point].filter(Boolean);
+      writeLog(['← frame #' + (message.seq ?? '—'), ...details].join(' · '));
+      break;
+    }
+    case 'result': {
+      const rejected = ['reject', 'error'].includes(message.status);
+      const awaitFrame = !message.frame && (message.status === 'hang' || message.status === 'end');
+      waitFor(awaitFrame ? 'frame' : '');
+      if (awaitFrame) {
+        currentFrame = null;
+        setState('等待游戏', 'warn');
+      }
+      if (message.frame) render(message.frame);
+      const hint = message.status === 'hang' ? '操作已提交，等待下一帧。' : '操作已处理。';
+      setResult(message.message || message.reason || (rejected ? '游戏拒绝了操作。' : hint), rejected ? 'bad' : 'ok');
+      writeLog('← result ' + (message.status || '') + ' ' + (message.message || message.reason || ''));
+      break;
+    }
+    case 'end':
+      started = false;
+      currentFrame = null;
+      waitFor('');
+      renderTemplates([]);
+      setState('测试结束');
+      setResult(message.reason || '游戏已结束。');
+      writeLog('← end ' + (message.reason || ''));
+      if (ws) ws.close();
+      break;
+    case 'error':
+      if (!connected) {
+        failure = true;
+        setState('连接失败', 'bad');
+      }
+      waitFor('');
+      setResult(message.message || message.reason || '游戏返回错误。', 'bad');
+      writeLog('← error ' + (message.message || message.reason || ''));
+      break;
+    case 'log':
+      writeLog('← ' + (message.text || ''));
+      break;
+    default:
+      writeLog('← ' + raw);
+  }
+  updateButtons();
+}
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+function partyStat(label, value) {
+  const stat = node('span', label + ' ', 'party-stat');
+  stat.append(node('strong', value));
+  return stat;
+}
+function partyPowers(powers) {
+  const list = node('div', null, 'party-powers');
+  for (const power of powers) {
+    const label = power.amount == null ? power.name : power.name + ' ×' + power.amount;
+    const kind = power.type === 'Debuff' ? ' debuff' : '';
+    list.append(node('span', label, 'party-power' + kind));
+  }
+  return list;
+}
+function partyCard(player, inCombat, openPets) {
+  const card = node('article', null, 'party-card');
+  if (player.is_local) card.classList.add('local');
+  if (player.is_alive === false) card.classList.add('downed');
+
+  const head = node('div', null, 'party-head');
+  const role = player.name || '未知角色';
+  const playerName = player.player_name || role;
+  head.append(node('span', '[' + player.index + ']', 'party-slot'), node('strong', playerName));
+  if (playerName !== role) head.append(node('span', role, 'party-role'));
+  if (player.is_local) head.append(node('span', '本地', 'party-tag'));
+  if (player.is_alive === false) head.append(node('span', '倒下', 'party-tag danger-text'));
+  card.append(head);
+
+  const stats = node('div', null, 'party-stats');
+  stats.append(partyStat('生命', (player.hp ?? '—') + '/' + (player.max_hp ?? '—')));
+  if (inCombat) {
+    stats.append(partyStat('能量', player.energy == null ? '—' : player.energy + '/' + (player.max_energy ?? '—')),
+      partyStat('格挡', player.block ?? '—'));
+  }
+  card.append(stats);
+  if (!inCombat) return card;
+
+  if (player.powers?.length) card.append(partyPowers(player.powers));
+  const resources = [];
+  if (player.stars != null) resources.push('星辰 ' + player.stars);
+  if (player.orb_slots != null) {
+    const orbs = player.orbs || [];
+    resources.push('充能球 ' + orbs.length + '/' + player.orb_slots + (orbs.length ? ' · ' + orbs.join('、') : ''));
+  }
+  if (resources.length) card.append(node('div', resources.join('　'), 'party-resource'));
+
+  if (player.pet) {
+    const pet = player.pet;
+    const label = (pet.name || '召唤物') + ' · 生命 ' + pet.hp + '/' + pet.max_hp + ' · 格挡 ' + pet.block
+      + (pet.is_alive === false ? ' · 倒下' : '');
+    if (pet.powers?.length) {
+      const detail = node('details', null, 'party-pet');
+      detail.dataset.petSlot = player.index;
+      detail.open = openPets.has(String(player.index));
+      detail.append(node('summary', label), partyPowers(pet.powers));
+      card.append(detail);
+    } else {
+      card.append(node('div', label, 'party-pet'));
+    }
+  }
+  return card;
+}
+function renderParty(run) {
+  const players = run?.multiplayer === true && Array.isArray(run.players) ? run.players : [];
+  const inCombat = run?.in_combat === true;
+  const key = players.length ? JSON.stringify([inCombat, players]) : '';
+  if (key === lastParty) return;
+  lastParty = key;
+  const container = $('partyCards');
+  const openPets = new Set(Array.from(container.querySelectorAll('details[open]'), detail => detail.dataset.petSlot));
+  const ordered = [...players].sort((a, b) => Number(!!b.is_local) - Number(!!a.is_local) || a.index - b.index);
+  container.replaceChildren(...ordered.map(player => partyCard(player, inCombat, openPets)));
+  $('party').hidden = ordered.length === 0;
+}
+function render(d) {
+  currentFrame = d;
+  renderParty(d.run);
+  $('frame').textContent = d.text || '（无文字）';
+  const controls = Array.isArray(d.controls) ? d.controls : [];
+  const hints = renderTemplates(controls);
+  if (hints.length) $('frame').textContent += '\n\n' + hints.join('\n');
+  $('raw').textContent = JSON.stringify(d, null, 2);
+  if (started) setState(d.awaiting_input === false ? '等待游戏' : '可操作', d.awaiting_input === false ? 'warn' : 'ok');
+}
+function renderTemplates(controls) {
+  const buttons = [];
+  const hints = [];
+  for (const control of controls) {
+    let value;
+    try { value = typeof control === 'string' ? JSON.parse(control) : control; } catch { value = null; }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      if (typeof control === 'string') hints.push(control);
+      continue;
+    }
+    const params = Object.entries(value).filter(([key]) => !['op', 'action', 'frame_id'].includes(key));
+    const label = [value.op || value.action, ...params.map(([key, item]) => key + '=' + JSON.stringify(item))].filter(Boolean).join(' ');
+    if (!label) continue;
+    const button = node('button', label, 'template');
+    button.title = JSON.stringify(value);
+    button.onclick = () => {
+      $('box').value = JSON.stringify(value, null, 2);
+      $('box').focus();
+    };
+    buttons.push(button);
+  }
+  $('templates').replaceChildren(...buttons);
+  $('templates').hidden = !buttons.length;
+  return hints;
+}
+$('game').onchange = updateButtons;
+$('connect').onclick = connect;
+$('start').onclick = () => {
+  started = true;
+  currentFrame = null;
+  waitFor('start');
+  send({type: 'start'});
+};
+$('snapshot').onclick = () => { waitFor('snapshot', 10000); send({type: 'snapshot'}); };
+$('disconnect').onclick = () => { if (connected) send({type: 'stop'}); else ws?.close(); };
+$('clearLog').onclick = () => { lines.length = 0; $('log').textContent = '暂无消息'; };
+$('sendInput').onclick = () => {
+  let input;
+  try { input = JSON.parse($('box').value); } catch { setResult('请输入有效的 JSON 对象。', 'bad'); return; }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    setResult('Input 需要是一个 JSON 对象。', 'bad');
+    return;
+  }
+  waitFor('input');
+  send({type: 'input', input});
+};
+loadGames();
+</script>
+</body></html>

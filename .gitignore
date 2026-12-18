@@ -1,0 +1,75 @@
+# ---- 本机运行环境、测试缓存 ----
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tmp/
+/.pwtmp
+
+# ---- 日志 ----
+logs/
+*.log
+audio/
+
+# ---- 运行时数据（她的记忆、房间、审计） ----
+# 角色运行数据继续忽略，仅公开 whale 的三个人物卡文件。
+characters/**
+!/characters/whale/
+!/characters/whale/brain/
+!/characters/whale/brain/persona/
+!/characters/whale/brain/persona/persona.json
+!/characters/whale/brain/persona/interaction.md
+!/characters/whale/brain/persona/behavior.md
+/brain/
+**/brain/memory/*.db*
+room/
+data/
+/models/
+/image/qq_temp/
+/image/generated/
+/image/.meta/
+/image/.usage.json
+/image/**/*.meta
+# 运行时导入的物品图用 SHA-256 的前八位作为文件名。
+/image/items/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].*
+
+# ---- 本机配置和密钥 ----
+.env
+.env.*
+!.env.example
+.ssh/
+*.pem
+*.key
+*.p12
+*.pfx
+client_secret_*.json
+/config/*.json
+!/config/*.example.json
+!/config/context.json
+!/config/fallback.json
+!/config/memory.json
+!/config/memory_vectors.json
+/config/mods/*.json
+!/config/mods/*.example.json
+
+# ---- 游戏桥接构建产物 ----
+/mod/sts2/WhaleBridge/bin/
+/mod/sts2/WhaleBridge/obj/
+/mod/sts2/WhaleBridge/.godot/
+/mod/sts2/dist/
+
+# ---- 编辑器和系统 ----
+/.idea/
+/.vscode/
+.vs/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ---- 其他 ----
+/video_editing/

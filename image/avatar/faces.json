@@ -1,0 +1,9 @@
+{
+  "normal":    {"image": "avatar/normal.png"},
+  "happy":     {"image": "avatar/happy.png"},
+  "sad":       {"image": "avatar/sad.png"},
+  "angry":     {"image": "avatar/angry.png"},
+  "surprised": {"image": "avatar/surprised.png"},
+  "shy":       {"image": "avatar/shy.png"},
+  "proud":     {"image": "avatar/proud.png"}
+}

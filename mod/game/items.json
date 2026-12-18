@@ -1,0 +1,14 @@
+{
+  "console": {
+    "name": "游戏机",
+    "description": "可以连接外部游戏。使用后查看状态和可连接的游戏。",
+    "uses": -1,
+    "stackable": false,
+    "amount": 1,
+    "use_effect": {
+      "mod": "game",
+      "action": "console"
+    },
+    "extraData": {}
+  }
+}

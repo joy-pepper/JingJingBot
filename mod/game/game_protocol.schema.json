@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qqbot.local/game_protocol.schema.json",
+  "title": "Game WebSocket protocol v1",
+  "description": "game mod 与外部游戏之间的 WebSocket 消息。oneOf 匹配具体 type；$defs 可单独引用。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/hello"
+    },
+    {
+      "$ref": "#/$defs/start"
+    },
+    {
+      "$ref": "#/$defs/input"
+    },
+    {
+      "$ref": "#/$defs/stop"
+    },
+    {
+      "$ref": "#/$defs/frame"
+    },
+    {
+      "$ref": "#/$defs/result"
+    },
+    {
+      "$ref": "#/$defs/end"
+    },
+    {
+      "$ref": "#/$defs/error"
+    },
+    {
+      "$ref": "#/$defs/log"
+    }
+  ],
+  "$defs": {
+    "hello": {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "protocol": {
+          "const": 1
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "start": {
+      "type": "object",
+      "required": [
+        "type",
+        "session"
+      ],
+      "properties": {
+        "type": {
+          "const": "start"
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "options": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "type",
+        "input"
+      ],
+      "properties": {
+        "type": {
+          "const": "input"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "input": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "stop": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "stop"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frame": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "frame"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "awaiting_input": {
+          "type": "boolean"
+        },
+        "state": {
+          "type": "object"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "游戏局标识；同一局重连不变，切换新局时更换。"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "画面生成时间，ISO 8601 且带时区。缺省时显示接收时间。"
+        }
+      },
+      "additionalProperties": true
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "type",
+        "status"
+      ],
+      "properties": {
+        "type": {
+          "const": "result"
+        },
+        "status": {
+          "enum": [
+            "hang",
+            "end",
+            "reject"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "游戏局标识；同一局重连不变，切换新局时更换。"
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time",
+              "description": "画面生成时间，ISO 8601 且带时区。缺省时显示接收时间。"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "end": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "end"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["win", "loss"],
+          "description": "可选。仅明确的整局胜负填写，以模型所控制角色为视角；断线、关机、重开、菜单和决策轮结束不填写。"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": true
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "type",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "log": {
+      "type": "object",
+      "required": [
+        "type",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "log"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "游戏局标识；同一局重连不变，切换新局时更换。"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

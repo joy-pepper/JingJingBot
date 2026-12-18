@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "user_id": "",
+  "input": {"backend": "browser", "device": null, "mode": "push_to_talk", "hotkey": "F8", "hotkey_scope": "page"},
+  "playback": {"backend": "avatar", "device": null},
+  "asr": {"provider": "volc"}
+}

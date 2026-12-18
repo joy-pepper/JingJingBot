@@ -1,0 +1,15 @@
+{
+  "enabled": false,
+  "ws_url": "ws://127.0.0.1:3001/",
+  "self_id": "",
+  "enable_private": true,
+  "enable_group": false,
+  "group_requires_mention": true,
+  "allowed_users": [],
+  "allowed_groups": [],
+  "request_timeout": 15,
+  "reconnect_seconds": 5,
+  "media_timeout_seconds": 12,
+  "max_images_per_message": 4,
+  "quote_max_chars": 1200
+}

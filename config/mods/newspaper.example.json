@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "output_path": "报纸",
+  "title": "日报",
+  "feeds": {
+    "少数派": "https://sspai.com/feed",
+    "IT之家": "https://www.ithome.com/rss/",
+    "中新文化": "https://www.chinanews.com.cn/rss/culture.xml",
+    "中新健康": "https://www.chinanews.com.cn/rss/health.xml",
+    "人民教育": "http://www.people.com.cn/rss/edu.xml"
+  }
+}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Prompt 查看</title>
+<style>
+  body { margin:0; background:#0f1115; color:#d7dce5; font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+  #top { padding:10px 16px; border-bottom:1px solid #232936; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  #top b { color:#9fd8ff; }
+  #nav { display:flex; gap:6px; flex-wrap:wrap; padding:10px 16px; }
+  #nav button { background:#1d222c; color:#cfd6e2; border:1px solid #2b3242; border-radius:6px; padding:6px 10px; cursor:pointer; }
+  #nav button.on { background:#213048; border-color:#3c5f8a; color:#fff; }
+  #view { margin:0 16px 24px; padding:14px 16px; background:#12151c; border:1px solid #232936; border-radius:8px;
+          white-space:pre-wrap; word-break:break-word; max-height:78vh; overflow:auto; font:13px/1.55 Consolas,"Microsoft YaHei",monospace; }
+  #meta { color:#6f7a8a; font-size:12px; margin-left:auto; }
+</style>
+</head>
+<body>
+<div id="top">
+  <b>Prompt 查看</b>
+  <span id="meta"></span>
+  <button id="copy" style="margin-left:auto">复制当前</button>
+</div>
+<div id="nav"></div>
+<div id="sources" style="margin:0 16px 12px;white-space:pre-wrap"></div>
+<div id="view">加载中…</div>
+<script>
+const params = new URLSearchParams(location.search);
+const token = params.get('token') || '';
+let data = [];
+let current = 0;
+async function load() {
+  const r = await fetch('/api/prompts?token=' + encodeURIComponent(token));
+  data = (await r.json()).sections || [];
+  const nav = document.getElementById('nav');
+  nav.innerHTML = '';
+  data.forEach(function (s, i) {
+    const b = document.createElement('button');
+    b.textContent = s.label;
+    b.onclick = function () { current = i; render(); };
+    nav.appendChild(b);
+  });
+  render();
+}
+function render() {
+  data.forEach(function (s, i) {
+    const b = document.querySelectorAll('#nav button')[i];
+    if (b) b.className = i === current ? 'on' : '';
+  });
+  const s = data[current];
+  const text = s ? s.text : '';
+  document.getElementById('view').textContent = text;
+  document.getElementById('sources').textContent = s ? '已加载配置来源\n' + (s.sources || []).join('\n') : '';
+  document.getElementById('meta').textContent = s ? (s.label + ' · ' + text.length + ' 字') : '';
+}
+document.getElementById('copy').onclick = function () {
+  const s = data[current];
+  if (!s) return;
+  navigator.clipboard.writeText(s.text);
+  document.getElementById('copy').textContent = '已复制';
+  setTimeout(function () { document.getElementById('copy').textContent = '复制当前'; }, 1200);
+};
+load().catch(function (e) { document.getElementById('view').textContent = '加载失败：' + e; });
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>World 登录</title>
+<style>
+body{font:16px system-ui;background:#10141c;color:#eef2ff;margin:0;padding:24px}
+main{max-width:400px;margin:15vh auto}form{display:grid;gap:18px;padding:24px;border:1px solid #364256;border-radius:12px}
+label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border-radius:6px;border:1px solid #64748b}
+button{background:#bfdbfe;color:#15223a;cursor:pointer}
+</style>
+<main><h1>World 聊天</h1>
+<form method="post" action="/login">
+<label>账号 <input name="username" required maxlength="40" autocomplete="username"></label>
+<label>密码 <input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
+<button>登录</button>
+</form></main></html>

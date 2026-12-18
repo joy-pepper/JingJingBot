@@ -1,0 +1,11 @@
+{
+  "scene.md": [],
+  "global.md": [],
+  "judge.md": [
+    "name"
+  ],
+  "tools/speak_out.md": [],
+  "tools/make_face.md": [],
+  "tick.md": [],
+  "privacy.md": []
+}

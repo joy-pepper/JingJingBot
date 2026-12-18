@@ -1,0 +1,4 @@
+{
+  "mode": "off",
+  "phone": {"enabled": false, "allow": [], "max_messages": 6, "hide_after": 25}
+}

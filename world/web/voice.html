@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>语音对话</title><style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#e4edf5;font:15px/1.6 system-ui,sans-serif}
+main{max-width:900px;margin:32px auto;padding:0 20px}h1{font-size:26px;margin-bottom:4px}.sub{color:#9facbd}
+section{padding:20px;background:#19222d;border:1px solid #2d3d4f;border-radius:12px;margin:18px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}label{display:block;color:#bdcbda}select{width:100%;margin-top:6px}
+select,button{font:inherit;padding:9px 12px;border:1px solid #40536b;border-radius:7px;background:#202e3e;color:#e4edf5}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:default}.primary{background:#2869a0}.buttons{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.recording{background:#a52e3a!important;border-color:#ff8b98}#ptt{min-width:230px;touch-action:none;user-select:none}#bind{display:block;margin-top:6px;width:100%;text-align:left}
+#error{color:#ffb9b9;white-space:pre-wrap}#status{font-weight:600;color:#9dd8ff}#partial{white-space:pre-wrap}
+#history{max-height:380px;overflow:auto}.event{border-top:1px solid #2b3b4e;padding:10px 0;white-space:pre-wrap}.at{font-size:12px;color:#92a5b9}
+a{color:#9dd8ff}small{color:#a2b3c6}@media(max-width:600px){.grid{grid-template-columns:1fr}main{margin-top:18px}}
+</style></head><body><main>
+<h1>语音对话</h1><div class="sub">选择人物身份和设备，开始与角色交谈。新讲话可以打断当前回复。</div>
+<section><div class="grid">
+<label>人物身份<select id="person"></select></label>
+<label>麦克风来源<select id="input"><option value="native">运行内核的电脑</option><option value="browser">当前浏览器（支持回声消除）</option></select></label>
+<label>本机麦克风<select id="mic"></select></label>
+<label>播放方式<select id="output"><option value="avatar">avatar 页面播放</option><option value="speaker">本机输出设备播放</option></select></label>
+<label>本机输出设备<select id="speaker"></select></label>
+<label>识别方式<select id="provider"><option value="volc">火山引擎</option><option value="vosk">本地 Vosk（离线）</option></select></label>
+<label>收音模式<select id="mode"><option value="push_to_talk">按住说话</option><option value="auto">自动监听</option></select></label>
+<label>说话快捷键<button id="bind" type="button">F8 · 点击绑定</button></label>
+<label>快捷键范围<select id="scope"><option value="page">当前页面</option><option value="global">本机全局（Windows 本机麦克风）</option></select></label>
+</div><div class="buttons"><button id="save">保存设置</button><button id="start" class="primary">开始通话</button><button id="stop">结束通话</button><button id="mute">静音麦克风</button><button id="interrupt">打断回复</button><button id="test">测试播放</button><a id="avatar" target="_blank" rel="noopener">打开 avatar 页面</a></div>
+<p><small>avatar 播放需要页面保持连接并启用声音；本机设备指运行内核的电脑。外放时优先使用浏览器收音的回声消除，或使用耳机。浏览器录音需要 HTTPS 或本机地址。</small></p>
+<p><small id="capture-help"></small></p><button id="ptt" type="button" class="primary" disabled>按住说话 · F8</button>
+<p><small>按住说话时，未按键的声音不会送入识别。麦克风设备可能保持打开以降低延迟。</small></p>
+</section>
+<section><div id="status">正在读取状态…</div><div id="error" role="alert"></div><div id="playback-result" role="status"></div><p id="partial"></p></section>
+<section><b>本次通话记录</b><div id="history"></div></section>
+</main><script>
+(()=>{const script=document.createElement('script');script.src='/api/voice/client?token='+encodeURIComponent(new URLSearchParams(location.search).get('token')||'');document.body.appendChild(script);})();
+</script></body></html>

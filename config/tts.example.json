@@ -1,0 +1,7 @@
+{
+  "provider": "volc",
+  "api": "v3",
+  "cluster": "volcano_tts",
+  "voice": "",
+  "speed": 1.0
+}

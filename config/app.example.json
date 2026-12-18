@@ -1,0 +1,94 @@
+{
+  "qq": {
+    "appid": "",
+    "sandbox": false,
+    "markdown": false,
+    "typing": false,
+    "enable_group": false,
+    "allowed_openids": [],
+    "max_chunks": 4,
+    "chunk_chars": 1000
+  },
+  "llm": {
+    "default": "deepseek",
+    "routes": {},
+    "defaults": {
+      "common": {"reasoning_effort": "low", "stream": true},
+      "transport": {"trust_env": false, "read_timeout": 180}
+    },
+    "profiles": {
+      "deepseek": {
+        "protocol": "chat_completions",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-flash",
+        "capabilities": {"reasoning_efforts": ["low", "high", "max"], "chat_reasoning_content": true},
+        "native_options": {"thinking": {"type": "enabled"}}
+      },
+      "deepseek_pro": {
+        "protocol": "chat_completions",
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-v4-pro",
+        "capabilities": {"reasoning_efforts": ["low", "high", "max"], "chat_reasoning_content": true},
+        "native_options": {"thinking": {"type": "enabled"}}
+      },
+      "grok": {
+        "protocol": "responses",
+        "base_url": "https://api.x.ai/v1",
+        "model": "grok-4.7",
+        "transport": {"proxy": null},
+        "capabilities": {"reasoning_efforts": ["low", "medium", "high", "xhigh"], "output_budget_scope": "visible"},
+        "native_options": {"include": ["reasoning.encrypted_content"]}
+      }
+    }
+  },
+  "logging": {
+    "level": "INFO",
+    "save_prompts": false
+  },
+  "paths": {
+    "brain": "data/demo/brain",
+    "room": "data/demo/room",
+    "image": "data/demo/image",
+    "audio": "audio"
+  },
+  "world": {
+    "lock_port": 47831,
+    "buffs": {"max_active": 8, "max_description_chars": 200},
+    "tick_minutes": 60,
+    "sleep_start": 23,
+    "sleep_end": 8,
+    "proactive_daily_max": 8,
+    "room_tick_bytes": 5120,
+    "max_reply_chars": 300,
+    "sleep_enabled": true,
+    "tts_enabled": false,
+    "tts_voice": "zh-CN-XiaoyiNeural",
+    "speech_max_ms": 40000,
+    "owner_id": ""
+  },
+  "web": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8787,
+    "remote": {
+      "enabled": false,
+      "origin": "",
+      "port": 8788,
+      "ssh": {
+        "host": "",
+        "port": 22,
+        "identity_file": "",
+        "known_hosts_file": "~/.ssh/known_hosts",
+        "listen_port": 18787
+      }
+    }
+  },
+  "vlm": {
+    "base_url": "",
+    "model": "",
+    "daily_limit": 50
+  },
+  "channels": {
+    "enabled": []
+  }
+}

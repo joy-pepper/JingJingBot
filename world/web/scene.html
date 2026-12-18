@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>鲸鲸的房间</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101418; overflow: hidden; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px;
+           transform-origin: center center; }
+  #bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+        transition: opacity .35s ease; }
+  .ent { position: absolute; transform: translate(-50%, -50%); will-change: transform; }
+  .ent img { width: 100%; height: 100%; display: block; pointer-events: none;
+             object-fit: contain; transition: opacity .3s ease; }
+  #char { z-index: 50; }
+  @keyframes pulse { 0%,100% { filter: none; } 50% { filter: brightness(1.35); } }
+  @keyframes item-beat {
+    0%   { transform: scale(1, 1) rotate(0deg); }
+    18%  { transform: scale(1.10, .80) rotate(-7deg); }
+    38%  { transform: scale(.92, 1.10) rotate(6deg); }
+    58%  { transform: scale(1.06, .92) rotate(-4deg); }
+    78%  { transform: scale(.98, 1.03) rotate(2deg); }
+    100% { transform: scale(1, 1) rotate(0deg); }
+  }
+  .beat img { animation: item-beat .45s ease-in-out; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <img id="bg" alt="">
+  <div id="layer"></div>
+  <div id="char" class="ent"><img alt=""></div>
+</div>
+<script>
+const ROOM_W = 1280, ROOM_H = 720;
+const params = new URLSearchParams(location.search);
+const token = params.get('token') || '';
+const showChar = params.get('character') !== '0';
+const stage = document.getElementById('stage');
+const layer = document.getElementById('layer');
+const bg = document.getElementById('bg');
+const charEl = document.getElementById('char');
+const charImg = charEl.querySelector('img');
+let entities = {};
+let charPos = [640, 360];
+let charIcon = '';
+const animating = {};      // key -> 结束时间
+const serial = [];
+let serialBusy = false;
+let currentBg = '';
+
+function asset(p) {
+  return p ? '/api/asset?token=' + encodeURIComponent(token) +
+             '&path=' + encodeURIComponent(p) : '';
+}
+function nowMs() { return performance.now(); }
+function busy(key) { return (animating[key] || 0) > nowMs(); }
+function mark(key, ms) { animating[key] = nowMs() + ms; }
+
+function apply(el, x, y, scale, rot, sy) {
+  el.style.transform = 'translate(-50%,-50%) translate(' + x + 'px,' + y + 'px)'
+    + ' rotate(' + (rot || 0) + 'deg)'
+    + ' scale(' + (scale || 1) + ',' + (sy || scale || 1) + ')';
+}
+
+function fit() {
+  const s = Math.min(innerWidth / ROOM_W, innerHeight / ROOM_H);
+  stage.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+}
+addEventListener('resize', fit);
+fit();
+
+function makeEl(key, data, kind) {
+  const el = document.createElement('div');
+  el.className = 'ent';
+  const size = data.size || (kind === 'item' ? [100, 100] : [120, 120]);
+  el.style.width = size[0] + 'px';
+  el.style.height = size[1] + 'px';
+  const img = document.createElement('img');
+  img.alt = data.label || data.name || key;
+  el.title = data.label || data.name || key;
+  img.src = asset(data.image);
+  el.appendChild(img);
+  apply(el, data.position[0], data.position[1], 1);
+  layer.appendChild(el);
+  entities[key] = { el: el, img: img, data: data, kind: kind };
+  return entities[key];
+}
+
+function setImage(key, image) {
+  const e = entities[key];
+  if (!e || !image || e.img.dataset.src === image) return;
+  e.img.dataset.src = image;
+  e.img.style.opacity = '0';
+  setTimeout(function () {
+    e.img.src = asset(image);
+    e.img.style.opacity = '1';
+  }, 180);
+}
+
+function fadeRemove(key) {
+  const e = entities[key];
+  if (!e) return;
+  e.el.style.transition = 'opacity .3s ease';
+  e.el.style.opacity = '0';
+  setTimeout(function () { e.el.remove(); delete entities[key]; }, 320);
+}
+
+function growIn(key, x, y) {
+  const e = entities[key];
+  if (!e) return;
+  mark(key, 340);
+  e.el.style.transition = 'none';
+  apply(e.el, x, y, 0.05);
+  e.el.style.opacity = '0';
+  requestAnimationFrame(function () {
+    e.el.style.transition = 'transform .3s ease-out, opacity .3s ease-out';
+    e.el.style.opacity = '1';
+    apply(e.el, x, y, 1);
+  });
+}
+
+function walkTo(ev) {
+  const fx = ev.from[0], fy = ev.from[1], tx = ev.to[0], ty = ev.to[1];
+  mark('__char', (ev.ms || 600) + 150);
+  const ms = Math.min(1000, ev.ms || 600);
+  const dist = Math.hypot(tx - fx, ty - fy);
+  const steps = Math.max(1, Math.round(dist / 70));
+  const face = tx < fx ? -1 : 1;
+  return new Promise(function (resolve) {
+    const start = nowMs();
+    function frame(now) {
+      const t = Math.min(1, (now - start) / ms);
+      const x = fx + (tx - fx) * t;
+      const y = fy + (ty - fy) * t;
+      const bounce = Math.abs(Math.sin(Math.PI * steps * t)) * 10 * (1 - t * 0.3);
+      apply(charEl, x, y - bounce, 1, 0, 1);
+      charEl.style.transform += ' scaleX(' + face + ')';
+      if (t < 1) requestAnimationFrame(frame);
+      else { charPos = [tx, ty]; resolve(); }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+function useItem(ev) {
+  mark('__char', (ev.ms || 450) + 150);
+  let e = entities[ev.target];
+  if (!e) {
+    // 事件里的路径可能带目录前缀，做个后缀匹配兜底
+    const key = Object.keys(entities).find(function (k) {
+      return k === ev.target || k.endsWith('/' + ev.target) || ev.target.endsWith('/' + k);
+    });
+    if (key) e = entities[key];
+  }
+  const [tx, ty] = ev.position || charPos;
+  const dx = tx - charPos[0], dy = ty - charPos[1];
+  const d = Math.hypot(dx, dy) || 1;
+  const nx = charPos[0] + dx / d * 26, ny = charPos[1] + dy / d * 26;
+  if (e) {
+    // 直接对 img 用 Web Animations，避免 CSS 缓存/过渡干扰
+    try {
+      const img = e.el.querySelector('img');
+      img.getAnimations().forEach(function (a) { a.cancel(); });
+      img.animate([
+        { transform: 'scale(1,1) rotate(0deg)' },
+        { transform: 'scale(1.12,.78) rotate(-8deg)', offset: .18 },
+        { transform: 'scale(.90,1.12) rotate(6deg)', offset: .38 },
+        { transform: 'scale(1.06,.90) rotate(-4deg)', offset: .60 },
+        { transform: 'scale(1,1) rotate(0deg)' }
+      ], { duration: 450, easing: 'ease-in-out' });
+    } catch (err) {
+      e.el.classList.remove('beat');
+      void e.el.offsetWidth;
+      e.el.classList.add('beat');
+      setTimeout(function () { e.el.classList.remove('beat'); }, 520);
+    }
+  }
+  return new Promise(function (resolve) {
+    const start = nowMs(), ms = ev.ms || 450;
+    function frame(now) {
+      const t = Math.min(1, (now - start) / ms);
+      const k = Math.sin(Math.PI * t);
+      const x = charPos[0] + (nx - charPos[0]) * k;
+      const y = charPos[1] + (ny - charPos[1]) * k - k * 14;
+      const squash = 1 - 0.22 * Math.abs(Math.sin(Math.PI * t));
+      const rot = 7 * Math.sin(Math.PI * 2 * t) * (1 - t);
+      apply(charEl, x, y, 1 + 0.08 * k, rot, squash);
+      if (t < 1) requestAnimationFrame(frame);
+      else { apply(charEl, charPos[0], charPos[1], 1, 0, 1); resolve(); }
+    }
+    requestAnimationFrame(frame);
+  });
+}
+
+function moveEntity(ev) {
+  const e = entities[ev.target];
+  if (!e) return;
+  mark(ev.target, 520);
+  e.el.style.transition = 'transform .22s ease-in';
+  apply(e.el, ev.from[0], ev.from[1], 0.05);
+  setTimeout(function () {
+    e.data.position = ev.to;
+    if (ev.path && ev.path !== ev.target) {
+      delete entities[ev.target];
+      entities[ev.path] = e;
+      ev.target = ev.path;
+    }
+    e.el.style.transition = 'transform .22s ease-out';
+    apply(e.el, ev.to[0], ev.to[1], 1);
+  }, 240);
+}
+
+function moveToHidden(ev) {
+  const e = entities[ev.target];
+  if (!e) return;
+  mark(ev.target, 560);
+  const x0 = e.data.position[0], y0 = e.data.position[1];
+  const start = nowMs();
+  e.el.style.transition = 'none';
+  (function step() {
+    const t = Math.min(1, (nowMs() - start) / (ev.ms || 520));
+    const x = x0 + (ev.to[0] - x0) * t;
+    const y = y0 + (ev.to[1] - y0) * t;
+    apply(e.el, x, y, 1 - 0.95 * t, 10 * t, 1 - 0.95 * t);
+    e.el.style.opacity = String(1 - t * 0.9);
+    if (t < 1) requestAnimationFrame(step);
+    else { e.el.remove(); delete entities[ev.target]; }
+  })();
+}
+
+function moveFromHidden(ev) {
+  let e = entities[ev.target];
+  if (!e) {
+    e = makeEl(ev.target, {image: ev.image, size: ev.size, position: ev.from}, 'item');
+  }
+  mark(ev.target, 560);
+  const start = nowMs();
+  e.el.style.transition = 'none';
+  e.el.style.opacity = '0.1';
+  (function step() {
+    const t = Math.min(1, (nowMs() - start) / (ev.ms || 520));
+    const x = ev.from[0] + (ev.to[0] - ev.from[0]) * t;
+    const y = ev.from[1] + (ev.to[1] - ev.from[1]) * t;
+    const s = 0.05 + 0.95 * t;
+    apply(e.el, x, y, s, 8 * (1 - t), s);
+    e.el.style.opacity = String(0.1 + 0.9 * t);
+    if (t < 1) requestAnimationFrame(step);
+    else {
+      e.data.position = ev.to;
+      e.el.style.transition = '';
+      apply(e.el, ev.to[0], ev.to[1], 1);
+    }
+  })();
+}
+
+function disappear(ev) {
+  const e = entities[ev.target];
+  if (!e) return;
+  mark(ev.target, 600);
+  const start = nowMs();
+  (function step() {
+    const t = Math.min(1, (nowMs() - start) / 500);
+    const s = 1 + 0.25 * t;
+    const rot = 8 * Math.sin(Math.PI * 6 * t) * (1 - t);
+    apply(e.el, e.data.position[0], e.data.position[1], s, rot, s);
+    e.el.style.opacity = String(1 - t * t);
+    if (t < 1) requestAnimationFrame(step);
+    else { e.el.remove(); delete entities[ev.target]; }
+  })();
+}
+
+function showNewEntity(ev) {
+  if (entities[ev.target]) return;
+  const e = makeEl(ev.target, {image: ev.image, size: ev.size,
+                               position: ev.position}, 'item');
+  growIn(ev.target, ev.position[0], ev.position[1]);
+}
+
+function handle(ev) {
+  if (ev.type === 'walk') { if (showChar) enqueue(function () { return walkTo(ev); }); return; }
+  if (ev.type === 'use') { enqueue(function () { return useItem(ev); }); return; }
+  if (ev.type === 'move') { moveEntity(ev); return; }
+  if (ev.type === 'move_to_hidden') { moveToHidden(ev); return; }
+  if (ev.type === 'move_from_hidden') { moveFromHidden(ev); return; }
+  if (ev.type === 'image') { setImage(ev.target, ev.image); return; }
+  if (ev.type === 'appear') { showNewEntity(ev); return; }
+  if (ev.type === 'disappear') { disappear(ev); return; }
+  if (ev.type === 'look') {
+    const e = entities[ev.target];
+    if (e) {
+      e.el.style.animation = 'pulse .5s ease-in-out';
+      setTimeout(function () { e.el.style.animation = ''; }, 520);
+    }
+  }
+}
+
+function enqueue(fn) {
+  serial.push(fn);
+  if (!serialBusy) runNext();
+}
+function runNext() {
+  const fn = serial.shift();
+  if (!fn) { serialBusy = false; return; }
+  serialBusy = true;
+  Promise.resolve(fn()).then(function () { runNext(); }, function () { runNext(); });
+}
+
+async function applyScene(scene, animate) {
+  if (scene.room && scene.room.background !== currentBg) {
+    currentBg = scene.room.background;
+    bg.style.opacity = animate ? '0' : '1';
+    const next = asset(currentBg);
+    if (animate) setTimeout(function () { bg.src = next; bg.style.opacity = '1'; }, 180);
+    else bg.src = next;
+  }
+
+  const desired = {};
+  (scene.furniture || []).forEach(function (f) { desired[f.path] = { data: f, kind: 'furniture' }; });
+  (scene.items || []).forEach(function (it) { desired[it.path] = { data: it, kind: 'item' }; });
+
+  Object.keys(entities).forEach(function (key) {
+    if (!desired[key] && !busy(key)) fadeRemove(key);
+  });
+
+  Object.keys(desired).forEach(function (key) {
+    const entry = desired[key];
+    const data = entry.data;
+    let e = entities[key];
+    if (!e) {
+      e = makeEl(key, data, entry.kind);
+      if (animate) growIn(key, data.position[0], data.position[1]);
+      return;
+    }
+    const old = e.data;
+    e.el.title = data.label || data.name || key;
+    e.img.alt = data.label || data.name || key;
+    if (data.image && data.image !== old.image) setImage(key, data.image);
+    if (data.size) {
+      e.el.style.width = data.size[0] + 'px';
+      e.el.style.height = data.size[1] + 'px';
+    }
+    if (!busy(key)) {
+      const moved = data.position[0] !== old.position[0] || data.position[1] !== old.position[1];
+      if (moved && animate) {
+        mark(key, 480);
+        e.el.style.transition = 'transform .22s ease-in';
+        apply(e.el, old.position[0], old.position[1], 0.05);
+        setTimeout(function () {
+          e.el.style.transition = 'transform .22s ease-out';
+          apply(e.el, data.position[0], data.position[1], 1);
+        }, 230);
+      } else if (!moved) {
+        apply(e.el, data.position[0], data.position[1], 1);
+      }
+    }
+    e.data = data;
+  });
+
+  const ch = scene.character || {};
+  charPos = ch.position || charPos;
+  if (ch.icon && ch.icon !== charIcon) {
+    charIcon = ch.icon;
+    charImg.style.opacity = animate ? '0' : '1';
+    setTimeout(function () { charImg.src = asset(charIcon); charImg.style.opacity = '1'; }, animate ? 180 : 0);
+  }
+  const size = ch.size || [220, 220];
+  charEl.style.width = size[0] + 'px';
+  charEl.style.height = size[1] + 'px';
+  charEl.style.display = showChar ? 'block' : 'none';
+  if (!busy('__char')) apply(charEl, charPos[0], charPos[1], 1);
+}
+
+let lastSync = 0;
+async function sync(animate) {
+  try {
+    const r = await fetch('/api/room_scene?token=' + encodeURIComponent(token));
+    const scene = await r.json();
+    await applyScene(scene, !!animate);
+    lastSync = nowMs();
+  } catch (e) { }
+}
+
+sync(false).then(function () {
+  const es = new EventSource('/api/scene/events?token=' + encodeURIComponent(token));
+  es.onmessage = function (m) {
+    try { handle(JSON.parse(m.data)); } catch (e) { }
+  };
+  es.onerror = function () { setTimeout(function () { sync(true); }, 3000); };
+  setInterval(function () { sync(true); }, 4000);
+});
+</script>
+</body>
+</html>
