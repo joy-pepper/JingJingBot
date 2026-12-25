@@ -88,7 +88,8 @@ class TimelineSleepTests(unittest.IsolatedAsyncioTestCase):
         prompt = request[0]["content"]
         rule = get_store(self.cfg).render("scenes/last_round.md")
         self.assertLess(prompt.index(rule), prompt.index("【Session 提示词结束】"))
-        self.assertIn("【提示词更新时间：" + session.prompt_updated_at, prompt)
+        self.assertEqual(prompt.splitlines()[-2], "【提示词更新时间：" + session.prompt_updated_at + "】")
+        self.assertLess(prompt.index(rule), prompt.index("【提示词更新时间："))
         self.assertIn("【上下文起点时间：" + session.context_started_at, request[1]["content"])
         self.assertNotIn("上下文起点时间", prompt)
 

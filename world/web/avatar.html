@@ -161,7 +161,7 @@ const size = [0, 1].map(i => Number.isFinite(requestedSize[i]) && requestedSize[
 const FRAMES = ['face-a', 'face-b'];
 let front = 0, currentFace = 'normal';
 let faces = { normal: 'avatar/normal.png' };
-let normalTimer = null, hideTimer = null, voiceOn = false;
+let normalTimer = null, hideTimer = null;
 const queue = [];
 let activeSpeech = null;
 let backlogTimer = null;
@@ -405,6 +405,40 @@ let audioCancel = null;
 let currentAudioId = '';
 let playerSocket = null;
 let playerActive = false;
+let playerReady = null;
+let probeGeneration = 0;
+let probing = false;
+// 40ms 静音 PCM，实际尝试未静音的同一个 audio 元素，不依赖用户点击或调用 TTS。
+const silentAudio = 'data:audio/wav;base64,' + btoa(
+  atob('UklGRmQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YUABAAA=') +
+  String.fromCharCode(128).repeat(320));
+
+function reportPlayerReady(ready) {
+  if (playerSocket?.readyState !== WebSocket.OPEN || playerReady === ready) return;
+  playerSocket.send(JSON.stringify({type:'ready',ready}));
+  playerReady = ready;
+}
+
+function probeAudio() {
+  if (audioCancel || playerReady === true) return;
+  const voice = document.getElementById('voice');
+  const generation = ++probeGeneration;
+  if (!probing) voice.src = silentAudio;
+  probing = true;
+  voice.muted = false;
+  // OBS 等允许自动播放的浏览器直接就绪；只有真正被拒绝时才提示点击。
+  const settle = ready => {
+    if (generation !== probeGeneration) return;
+    probing = false;
+    voice.pause();
+    voice.removeAttribute('src');
+    voice.load();
+    document.getElementById('sound-tip').style.display = ready ? 'none' : 'block';
+    reportPlayerReady(ready);
+  };
+  voice.play().then(() => settle(true)).catch(() => settle(false));
+}
+
 function playbackReport(kind, id, error='') {
   if (!id || playerSocket?.readyState !== WebSocket.OPEN) return;
   const voice = document.getElementById('voice');
@@ -415,6 +449,7 @@ function playbackReport(kind, id, error='') {
 function playAudio(url, speechId='') {
   return new Promise(resolve => {
     const voice = document.getElementById('voice');
+    ++probeGeneration; probing = false;
     voice.src = url; currentAudioId = speechId;
     let done = false, timer;
     const finish = (kind='stopped', error='') => {
@@ -430,13 +465,20 @@ function playAudio(url, speechId='') {
     audioCancel = () => finish('stopped');
     voice.play().then(() => {
       if (done) return;
+      reportPlayerReady(true);
+      document.getElementById('sound-tip').style.display = 'none';
       playbackReport('started',speechId);
       voice.ontimeupdate=()=>playbackReport('progress',speechId);
       timer=setInterval(()=>playbackReport('progress',speechId),100);
-    }).catch(() => {
+    }).catch(error => {
       if (done) return;
-      document.getElementById('sound-tip').style.display = 'block';
-      finish('failed','浏览器未允许播放声音，请点击页面启用声音');
+      if (error?.name === 'NotAllowedError') {
+        finish('failed','浏览器未允许播放声音，请点击页面启用声音');
+        reportPlayerReady(false);
+        document.getElementById('sound-tip').style.display = 'block';
+      } else {
+        finish('failed','浏览器音频播放失败');
+      }
     });
   });
 }
@@ -444,9 +486,15 @@ function connectPlayer() {
   const scheme=location.protocol==='https:'?'wss://':'ws://';
   const socket=new WebSocket(scheme+location.host+'/api/speech/player?token='+encodeURIComponent(token));
   playerSocket=socket;
+  playerReady=null;
+  let greeted=false;
   socket.onmessage=event=>{
     let command;try{command=JSON.parse(event.data)}catch{return}
-    if(command.type==='player'){playerActive=!!command.active;return;}
+    if(command.type==='player'){
+      playerActive=!!command.active;
+      if(!greeted){greeted=true;probeAudio();}
+      return;
+    }
     if(command.type==='play'){
       queue.splice(0);if(activeSpeech)activeSpeech.abort();
       const audio='/api/audio?token='+encodeURIComponent(token)+'&path='+encodeURIComponent(command.audio);
@@ -469,6 +517,7 @@ connectPlayer();
 
 function stopAudio() {
   const voice = document.getElementById('voice');
+  ++probeGeneration; probing = false;
   if (audioCancel) audioCancel();
   voice.pause();
   // 清掉旧源，避免点开启声音时重新播放被丢弃的音频。
@@ -477,11 +526,7 @@ function stopAudio() {
 }
 
 function unlockVoice() {
-  voiceOn = true;
-  const voice = document.getElementById('voice');
-  voice.muted = false;
-  voice.play().catch(function () {});
-  document.getElementById('sound-tip').style.display = 'none';
+  probeAudio();
 }
 document.body.addEventListener('click', unlockVoice);
 

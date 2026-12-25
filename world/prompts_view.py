@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List
 
-from .prompt import build_messages, message_delivery_prompt, build_group_followup_messages
+from .prompt import build_messages, message_delivery_prompt, speech_output_messages, build_group_followup_messages
 from .prompt_store import get_store
 from .session_context import prompt_snapshot, timestamp
 from .voice_config import load as load_voice_config
@@ -41,9 +41,11 @@ def sections(world) -> List[Dict[str, Any]]:
                               world.memory, world.room, now, ids=world.ids,
                               groups=world.groups, preview=True,
                               mod_status=world.mod_status_lines(), **kwargs)
-        system = [m for m in msgs if m.get("role") == "system"]
+        system = world.mod_prompt_prefixes(kwargs.get("scene", ""))
+        system.extend(m for m in msgs if m.get("role") == "system")
         system.append({"role": "system", "content": message_delivery_prompt(
             cfg, reply_target, getattr(world, "validate_target", None))})
+        system.extend(speech_output_messages(cfg, world.speech))
         return prompt_snapshot(system, msgs.updated_at, session_name)[0]["content"]
 
     out.append({"key": "core", "label": "核心前缀（所有 job 共用的通用部分）",
@@ -83,6 +85,14 @@ def sections(world) -> List[Dict[str, Any]]:
                                incoming=None,
                                extra_sections=world.mod_prompt_sections("tick"))})
 
+    # 注册场景的通用预览使用同一顶部入口，避免执行可能有副作用的任务 builder。
+    for scene in world.mods.prompt_scenes():
+        if scene in {row["key"] for row in out} or scene in {"effect", "group_followup", "hourly", "nightly", "memory_review"}:
+            continue
+        out.append({"key": scene, "label": f"模组场景（{scene}）",
+                    "text": sys_of(scene, scene=scene, incoming="（预览：模组任务）",
+                                   extra_sections=world.mod_prompt_sections(scene))})
+
     out.append({"key": "nightly", "label": "0 点整理 job（nightly）",
                 "text": with_session("nightly", get_store(cfg).render("memory/nightly.md") + "\n\n" + get_store(cfg).render("memory/changes.md"))})
 
@@ -93,8 +103,9 @@ def sections(world) -> List[Dict[str, Any]]:
                 "text": get_store(cfg).render("memory/review.md")})
 
     out.append({"key": "effect", "label": "物品使用 job（effect）",
-                "text": with_session("effect", world.effect_prompt(
-                    "鲸鲸心情 +10，并生成一碗米饭", "测试物品", "测试物品/说明.item"))})
+                "text": sys_of("effect", scene="effect", incoming="执行这个效果。",
+                               extra_sections=world.mod_prompt_sections("effect") + [world.effect_prompt(
+                                   "鲸鲸心情 +10，并生成一碗米饭", "测试物品", "测试物品/说明.item")])})
     followup_limit = world.execution_settings("group_followup")["prompt"]["group_chat"]["limit"]
     followup = build_group_followup_messages(world, gid, world.groups.since_reply(gid, limit=max(1, followup_limit)) if gid else [],
                                            "group:" + gid, now=now)

@@ -42,7 +42,7 @@ async function refresh(){
  }
  mute=!!current?.muted;
  const waiting=active()&&current.mode==='push_to_talk'&&current.phase==='listening'?'等待按键':phase[current?.phase];
- $('status').textContent=(active()?waiting||current.phase:'未在通话')+' · '+(data.speech.backend==='avatar'?'avatar '+(data.speech.avatar_connected?'已连接':'未连接'):'本机输出设备')+' · '+((active()?current.provider:data.config.asr.provider)==='vosk'?'本地 Vosk':'火山识别');
+ $('status').textContent=(active()?waiting||current.phase:'未在通话')+' · '+(data.speech.backend==='avatar'?'avatar '+(data.speech.avatar_ready?'可播放':data.speech.avatar_connected?'已连接，等待播放就绪':'未连接'):'本机输出设备'+(data.speech.output_available?'可用':'不可用'))+' · '+((active()?current.provider:data.config.asr.provider)==='vosk'?'本地 Vosk':'火山识别');
  $('error').textContent=[localError,current?.error||'',!data.devices.length&&data.device_error?'本机设备：'+data.device_error:''].filter(Boolean).join('\n');
  $('playback-result').textContent=lastPlayback;
  $('partial').textContent=active()&&current.partial?'识别中：'+current.partial:'';

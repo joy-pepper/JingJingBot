@@ -143,6 +143,8 @@ Session 自己修改自己的 messages 和裁剪计数，Engine 只在安全检�
 
 发言经过内核的单一队列。avatar 只执行当前 speech_id 对应命令，报告 started/progress/completed/stopped/failed；内核验证主连接和 ID、约束进度、决定下一条和最终结果。扬声器模式通过本机设备时钟与缓冲延迟估计已输出位置。网页回报是设备观测，并不把调度顺序或完成判定交给网页。
 
+Avatar 建立连接后会用同一个未静音的 audio 元素尝试播放 40ms 本地静音 PCM，并向内核发送 `ready` 状态。支持自动播放的 OBS 浏览器源可以直接就绪，浏览器拒绝播放时点击页面即可重试。只有已就绪的播放器参与主播放器选择。未就绪或无连接时跳过 TTS；合成期间最后一个可用播放器失效时取消合成，有其他可用播放器则继续。扬声器模式在合成前检查所选设备的输出能力。角色 Session 的动态提示词会反映音频接收器不可用，下一次生成时自动刷新。
+
 工具返回 `status`（completed/interrupted/failed）、`backend`、`playback_seconds`、`blocked_seconds`、`duration_seconds`、`played_text`、`current_word`、`unplayed_text`、`precision`、`reason`、创建及结算时间。无 avatar、自动播放被拒、连接断开、反馈超时均返回失败原因，不以估算 sleep 声称播放成功。
 
 Edge TTS 使用 WordBoundary，豆包 TTS 使用返回的时间戳/字幕。服务时间轴与音频位置共同估计播放到了哪个字词；数字读法等无法与原文本可靠对应时降级为音频秒数，不猜已播字词。即使有时间轴，仍是设备输出估计，无法证明人耳已经听到。停止反馈超时会明确说明只知道最后观测位置。历史记忆只记录可确定已播放的文字，未播内容不当成说过。

@@ -5,7 +5,7 @@ import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from world import items
 from world.commands import CommandRouter, install_defaults
@@ -61,6 +61,67 @@ class ItemTemplateTests(unittest.IsolatedAsyncioTestCase):
 
     def mailbox(self):
         return sorted((self.room / "邮箱").glob("*.item"))
+
+    def spawn_source(self, rule):
+        path = self.room / "桌面" / "来源.item"
+        items.save(path, {"name": "来源", "use_effect": {"spawn": rule}})
+        toolbox = SimpleNamespace(world=SimpleNamespace(cfg=self.cfg, trace=self.world.trace),
+                                  room=self.world.room, mods=self.world.mods, images=self.world.images,
+                                  outbox=[], reply_to="")
+        return path, toolbox
+
+    async def test_fixed_spawn_embeds_item_and_preserves_its_later_effect(self):
+        path, toolbox = self.spawn_source({"count": 2, "item": {
+            "name": "瓶子", "id": "old", "created_at": "old", "seen": True,
+            "use_effect": {"spawn": {"item": {"name": "空瓶", "uses": 0}}},
+        }})
+        output = await items.use(path, toolbox)
+        self.assertIn("生成了「瓶子 #i", output)
+        self.assertFalse(path.exists())
+        bottle = path.with_name("瓶子.item")
+        item = items.load(bottle)
+        self.assertEqual(item["amount"], 2)
+        self.assertNotEqual(item["id"], "old")
+        self.assertNotEqual(item["created_at"], "old")
+        self.assertFalse(item["seen"])
+        empty = path.with_name("空瓶.item")
+        self.assertFalse(empty.exists())
+        self.assertIn("生成了「空瓶 #i", await items.use(bottle, toolbox))
+        self.assertEqual(items.load(bottle)["amount"], 1)
+        self.assertEqual(items.load(empty)["uses"], 0)
+
+    async def test_fixed_spawn_mails_mod_template_with_receipt(self):
+        path, toolbox = self.spawn_source({"template_id": "flowerpot:seed",
+                                          "destination": "mailbox", "count": 2})
+        output = await items.use(path, toolbox)
+        self.assertEqual(output.count("寄送了「花盆 #i"), 2)
+        self.assertFalse(path.exists())
+        created = [items.load(p) for p in self.mailbox()]
+        self.assertEqual(len({item["id"] for item in created}), 2)
+        self.assertTrue(all(item["extraData"]["waterings"] == 0 for item in created))
+        self.assertTrue(all(item["from"].startswith("来源 #i") for item in created))
+        ledger = (self.room / "邮箱" / "物品记录（自动）.md").read_text(encoding="utf-8")
+        self.assertEqual(ledger.count("预设 flowerpot:seed"), 2)
+
+    async def test_fixed_spawn_invalid_rule_or_write_failure_does_not_consume(self):
+        for rule, error in (
+            ({"template_id": "missing"}, "未知物品模板"),
+            ({"template_id": "missing", "item": {"name": "测试"}}, "只能填写一个"),
+            ({"item": {"name": "测试", "max_stack": 1}, "count": 2}, "最多叠 1 个"),
+        ):
+            path, toolbox = self.spawn_source(rule)
+            self.assertIn(error, await items.use(path, toolbox))
+            self.assertEqual(items.load(path)["uses"], 1)
+        path, toolbox = self.spawn_source({"item": {"name": "测试"}, "destination": "mailbox"})
+        (self.room / "邮箱").write_text("占用目标路径", encoding="utf-8")
+        self.assertIn("产物生成失败", await items.use(path, toolbox))
+        self.assertEqual(items.load(path)["uses"], 1)
+        (self.room / "邮箱").unlink()
+        with patch.object(items, "_consume", side_effect=OSError("写入次数失败")):
+            self.assertIn("产物生成失败", await items.use(path, toolbox))
+        self.assertEqual(items.load(path)["uses"], 1)
+        self.assertEqual(self.mailbox(), [])
+        self.assertFalse((self.room / "邮箱" / "物品记录（自动）.md").exists())
 
     async def test_real_templates_are_listed_and_create_usable_independent_items(self):
         listing = await self.command()

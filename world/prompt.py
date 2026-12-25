@@ -100,6 +100,14 @@ def message_delivery_prompt(cfg, target="", validate_target=None):
     return get_store(cfg).render("messaging.md", target_status=status, target_detail=detail)
 
 
+def speech_output_messages(cfg, speech):
+    reason = speech.unavailable_reason()
+    if not reason:
+        return []
+    return [{"role": "system", "_prompt_section": "speech_output",
+             "content": get_store(cfg).render("speech_unavailable.md", reason=reason)}]
+
+
 class PromptMessages(list):
     """提示词重建配方随请求交给 Session，历史消息不参与重建。"""
     def __init__(self, messages, recipe):
@@ -362,7 +370,8 @@ def build_group_followup_messages(world, gid, new_rows, conversation, now=None):
             parts += ["### 本次新消息发言者关系摘要", "\n\n".join(summaries), view.guidance()]
         if len(members) > 5:
             parts.append("另有 %d 位新消息发言者未注入关系摘要。" % (len(members)-5))
-    system = prompt_snapshot([{"role": "system", "content": "\n".join(parts)}] +
+    system = prompt_snapshot(world.mod_prompt_prefixes("group_followup") +
+                             [{"role": "system", "content": "\n".join(parts)}] +
                              buff_prompt_messages(world.cfg, world.state, now), timestamp(now), "群跟进判断")
     return system + [context_start(timestamp(began)), {
         "role": "user", "content": "【当前群聊上下文】\n" + "\n".join(lines) + speaker +

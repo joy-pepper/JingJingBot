@@ -10,9 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from copy import deepcopy
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from .config import WorldConfig
@@ -152,63 +150,18 @@ class CommandRouter:
             log.exception("写命令日志失败")
 
 
-def _safe_name(name: str) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|]', "", name or "").strip()
-    return cleaned[:40] or "无名物品"
+def _send_items(router, payloads, sender="", template_id=""):
+    from . import items as item_mod
 
-
-def _unique_path(box: Path, name: str) -> Path:
-    """同名物品不覆盖，自动加 _2/_3…"""
-    stem = _safe_name(name)
-    path = box / (stem + ".item")
-    index = 2
-    while path.exists():
-        path = box / ("%s_%d.item" % (stem, index))
-        index += 1
-    return path
-
-
-def _mailbox(router: CommandRouter) -> Path:
-    return router.world.room.root / "邮箱"
+    root = router.world.room.root
+    placed = item_mod.create_instances(root, root / "邮箱", payloads, sender=sender, mailbox=True)
+    item_mod.record_mail(placed, sender, template_id, router.world.trace)
+    return ["mailed:%s %s" % (item["name"], item_mod.short_id(item)) for _, item in placed]
 
 
 def _send_item(router: CommandRouter, data: dict, sender: str = "",
                sender_id: str = "", item_id: str = "") -> str:
-    from . import items as item_mod
-
-    payload = dict(data or {})
-    if sender and not payload.get("from"):
-        payload["from"] = sender
-    payload.setdefault("created_at", datetime.now().astimezone().isoformat())
-    item = item_mod.normalize(payload)
-    box = _mailbox(router)
-    box.mkdir(parents=True, exist_ok=True)
-    # 每次投递是新实例，不能继承模板或用户 JSON 的旧实例身份。
-    item["id"] = item_mod.new_id(router.world.room.root)
-    path = _unique_path(box, item["name"])
-    item_mod.save(path, item)
-
-    # 邮箱台账：谁寄的、寄了什么
-    try:
-        box = _mailbox(router)
-        box.mkdir(parents=True, exist_ok=True)
-        ledger = box / "物品记录（自动）.md"
-        stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
-        from . import items as item_mod
-        line = "- %s  %s 寄来了「%s」（%s）→ %s" % (
-            stamp, sender or "有人", item_mod.label(item), item_mod.describe(item), path.name)
-        if item_id:
-            line += "（预设 %s）" % item_id
-        left = ("无限次" if item["uses"] < 0 else
-                ("不可使用" if item["uses"] == 0 else "%d 次" % item["uses"]))
-        line += "\n"
-        with ledger.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-    except Exception:
-        log.exception("写邮箱台账失败")
-
-    router.world.trace.event("（收到物品）%s" % item_mod.label(item))
-    return "mailed:%s %s" % (item["name"], item_mod.short_id(item))
+    return _send_items(router, [data], sender, item_id)[0]
 
 
 def install_defaults(router: CommandRouter) -> None:
@@ -273,7 +226,7 @@ def install_defaults(router: CommandRouter) -> None:
                      "不带参数列出物品模板；寄送：%mail_item_by_id 模板ID [数量]")
     async def _mail_item_by_id(r: CommandRouter, ctx: Dict[str, Any]):
         from . import items as item_mod
-        from .item_templates import load_catalog
+        from .item_templates import instance_payloads, load_catalog, resolve_template
 
         presets = load_catalog(r.cfg, r.world.mods, r.world.images)
         parts = (ctx["args"] or "").split()
@@ -290,50 +243,27 @@ def install_defaults(router: CommandRouter) -> None:
         if len(parts) > 2:
             return "用法 %mail_item_by_id 模板ID [数量]"
         key = parts[0]
-        template = presets.get(key)
-        if template is None:
-            namespace, separator, _ = key.partition(":")
-            if separator and namespace in r.world.mods.disabled:
-                return f"模板不可用，模组 {namespace} 已禁用"
-            if separator and namespace not in r.world.mods.mods:
-                return f"模板不可用，模组 {namespace} 未加载"
-            file_error = presets.get(namespace + ":*") if separator else None
-            file_error = file_error or presets.get("*")
-            if file_error is not None:
-                return f"无法查找模板 {key}，{file_error.source}，{file_error.error}"
-            return f"未知物品模板 {key}，发送 %mail_item_by_id 查看可用模板"
-        if template.error:
-            return f"模板 {key} 不可用，{template.error}"
+        try:
+            data = resolve_template(presets, r.world.mods, key)
+        except item_mod.ItemError as exc:
+            message = str(exc)
+            return message + "，发送 %mail_item_by_id 查看可用模板" if message.startswith("未知物品模板") else message
         count = 1
-        note = ""
         if len(parts) > 1:
             try:
-                count = int(parts[1])
+                count = max(1, int(parts[1]))
             except ValueError:
                 return "数量要写数字"
-            count = max(1, count)
-
-        # 模板和实例分开，嵌套状态及寄件信息都按本次创建生成。
-        base = deepcopy(template.data)
-        for field in ("id", "created_at", "seen", "from"):
-            base.pop(field, None)
-        item = item_mod.normalize(base)
-        if item.get("stackable"):
-            cap = int(item.get("max_stack") or 99)
-            amount = item["amount"] + count - 1
-            if amount > cap:
-                return "这个最多叠 %d 个" % cap
-            payload = deepcopy(base)
-            payload["amount"] = amount
-            result = _send_item(r, payload, ctx.get("nickname") or "",
-                                ctx.get("user_id") or "", item_id=key)
-            return "%s x%d" % (result, count)
-        if count > 3:
-            note = "（不可堆叠，最多 3 个，已按 3 个寄出）"
-            count = 3
-        results = [_send_item(r, deepcopy(base), ctx.get("nickname") or "",
-                       ctx.get("user_id") or "", item_id=key) for _ in range(count)]
-        return "mailed:%s x%d%s\n%s" % (item["name"], count, note, "\n".join(results))
+        try:
+            payloads, actual = instance_payloads(data, count)
+            results = _send_items(r, payloads, ctx.get("nickname") or "", key)
+        except (item_mod.ItemError, OSError) as exc:
+            return str(exc)
+        item = item_mod.normalize(data)
+        if item["stackable"]:
+            return "%s x%d" % (results[0], actual)
+        note = "（不可堆叠，最多 3 个，已按 3 个寄出）" if actual < count else ""
+        return "mailed:%s x%d%s\n%s" % (item["name"], actual, note, "\n".join(results))
 
     def _target(router: CommandRouter, token: str):
         """返回 ("group", gid) 或 ("user", user_id) 或 (None, None)."""

@@ -6,6 +6,8 @@ import logging
 import time
 import uuid
 
+from config import ConfigError
+
 from .audio_io import Speaker, echo_reference
 from .session_context import timestamp
 from .voice_config import load
@@ -37,8 +39,10 @@ class SpeechService:
     def __init__(self, world):
         self.world = world
         self.lock = asyncio.Lock()
+        self.player_lock = asyncio.Lock()
         self.current = None
         self.players = {}
+        self.ready_players = set()
         self.primary = ""
         self.speaker = Speaker()
         self.closed = False
@@ -46,36 +50,80 @@ class SpeechService:
 
     async def attach(self, send):
         ident = uuid.uuid4().hex
-        self.players[ident] = send
-        if not self.primary:
-            self.primary = ident
-        try:
-            await send({"type": "player", "id": ident, "active": ident == self.primary})
-        except BaseException:
-            self.players.pop(ident, None)
-            if self.primary == ident:
-                self.primary = ""
-            raise
+        async with self.player_lock:
+            self.players[ident] = send
+            try:
+                await send({"type": "player", "id": ident, "active": False})
+            except BaseException:
+                self.players.pop(ident, None)
+                raise
         return ident
 
     async def detach(self, ident):
-        self.players.pop(ident, None)
-        if ident != self.primary:
-            return
-        current = self.current
-        if current is not None and current.player == ident and not current.finished.is_set():
-            current.error = "avatar 播放器连接已断开"
-            current.state = "failed"
-            current.finished.set()
-        self.primary = next(iter(self.players), "")
-        while self.primary:
+        async with self.player_lock:
+            self.players.pop(ident, None)
+            self.ready_players.discard(ident)
+            await self._select_primary()
+
+    async def player_ready(self, ident, ready):
+        """连接与可播放分开登记，只有实际通过播放检测的页面才参与选择。"""
+        async with self.player_lock:
+            if ident not in self.players or type(ready) is not bool:
+                return
+            if ready:
+                self.ready_players.add(ident)
+            else:
+                self.ready_players.discard(ident)
+            await self._select_primary()
+
+    async def _select_primary(self):
+        while self.primary not in self.ready_players:
+            previous = self.primary
+            self.primary = next((ident for ident in self.players if ident in self.ready_players), "")
+            current = self.current
+            if (current is not None and current.backend == "avatar" and not current.finished.is_set()
+                    and ((current.player and current.player != self.primary) or not self.primary)):
+                # 合成中可由已就绪的备用播放器接手；最后一个接收器失效则取消合成。
+                current.error = "avatar 音频接收器已断开或不可用"
+                current.state = "failed"
+                current.stop.set()
+                current.finished.set()
+            if previous in self.players:
+                try:
+                    await asyncio.wait_for(self.players[previous](
+                        {"type": "player", "id": previous, "active": False}), 1)
+                except Exception:
+                    self.players.pop(previous, None)
+                    self.ready_players.discard(previous)
+            if not self.primary:
+                return
             try:
                 await asyncio.wait_for(self.players[self.primary](
                     {"type": "player", "id": self.primary, "active": True}), 1)
-                break
             except Exception:
                 self.players.pop(self.primary, None)
-                self.primary = next(iter(self.players), "")
+                self.ready_players.discard(self.primary)
+
+    def unavailable_reason(self, cfg=None):
+        if self.closed:
+            return "语音服务已关闭"
+        if cfg is None:
+            try:
+                cfg = load()["playback"]
+            except ConfigError as exc:
+                # 语音配置暂时不可用时，普通文字会话仍能正常生成提示词。
+                return "语音播放配置不可用：%s" % exc
+        if cfg["backend"] == "avatar":
+            if not self.players:
+                return "avatar 播放器未连接"
+            if not self.primary:
+                return "avatar 播放器尚未确认可播放声音"
+        else:
+            try:
+                self.speaker.check_device(cfg["device"])
+            except Exception as exc:
+                return "本机音频输出设备不可用：%s" % str(exc)[:120]
+        return ""
 
     def report(self, player, ident, kind, position=0, duration=0, error=""):
         item = self.current
@@ -127,6 +175,8 @@ class SpeechService:
         watchers = [task, stopping] + ([interrupt] if interrupt else [])
         try:
             done, _ = await asyncio.wait(watchers, return_when=asyncio.FIRST_COMPLETED)
+            if item.state == "failed" and item.stop.is_set():
+                raise InterruptedError(item.error)
             if task in done:
                 return await task
             item.reason = item.reason or "Session 收到更高优先级输入"
@@ -153,6 +203,13 @@ class SpeechService:
                 await asyncio.wait_for(item.finished.wait(), .2)
             except asyncio.TimeoutError:
                 pass
+
+    async def _play_avatar(self, item, cfg):
+        sender = self.players[item.player]
+        await sender({"type": "play", "speech_id": item.id, "text": item.text,
+                      "audio": item.asset["audio"], "duration": item.duration,
+                      "timings": item.asset.get("timings", [])})
+        await self._watch_avatar(item, cfg)
 
     async def _play_speaker(self, item, cfg, report):
         try:
@@ -205,28 +262,38 @@ class SpeechService:
             item = Utterance(text, cfg["backend"], getattr(session, "job_id", ""))
             self.current = item
             try:
-                if self.closed:
-                    raise RuntimeError("语音服务已关闭")
-                if item.backend == "avatar" and not self.primary:
-                    raise RuntimeError("avatar 播放器未连接，请打开 /avatar 页面并启用声音")
+                # 等主播放器选择完成后再开始合成，避免切换过程中使用尚未确认的连接。
+                if item.backend == "avatar":
+                    async with self.player_lock:
+                        reason = self.unavailable_reason(cfg)
+                else:
+                    reason = await asyncio.to_thread(self.unavailable_reason, cfg)
+                if reason:
+                    raise RuntimeError(reason)
+                if item.stop.is_set():
+                    raise InterruptedError(item.error or item.reason)
                 synthesis = asyncio.create_task(self.world.tts.synth_asset(text, emotion=emotion))
                 asset = await self._wait(synthesis, item, session)
                 if not asset:
                     raise RuntimeError("TTS 未生成音频，请检查语音配置")
                 item.asset = asset
-                self.echo_reference = await asyncio.to_thread(
-                    echo_reference, self.world.tts.dir / asset["audio"])
+                reference = asyncio.create_task(asyncio.to_thread(
+                    echo_reference, self.world.tts.dir / asset["audio"]))
+                self.echo_reference = await self._wait(reference, item, session)
                 item.duration = asset.get("duration", 0)
+                if item.backend == "avatar":
+                    async with self.player_lock:
+                        item.player = self.primary
+                else:
+                    item.player = "speaker"
+                if item.stop.is_set():
+                    raise InterruptedError(item.error or item.reason)
                 item.state = "ready"
-                item.player = self.primary if item.backend == "avatar" else "speaker"
                 self.world.scene.emit("speak", text=text, audio=None, managed=True,
                                       backend=item.backend, speech_id=item.id,
                                       ms=int(item.duration * 1000) if item.duration else 5000)
                 if item.backend == "avatar":
-                    await self.players[item.player]({"type": "play", "speech_id": item.id,
-                        "text": text, "audio": asset["audio"], "duration": item.duration,
-                        "timings": asset.get("timings", [])})
-                    playing = asyncio.create_task(self._watch_avatar(item, cfg))
+                    playing = asyncio.create_task(self._play_avatar(item, cfg))
                 else:
                     def report(kind, position, duration):
                         self.report("speaker", item.id, kind, position, duration)
@@ -235,7 +302,8 @@ class SpeechService:
                 if not item.finished.is_set():
                     raise RuntimeError("播放器结束但没有输出结算")
             except InterruptedError:
-                item.state = "interrupted"
+                if item.state != "failed":
+                    item.state = "interrupted"
                 await self._stop_device(item, cfg)
             except asyncio.CancelledError:
                 item.stop.set()
@@ -263,7 +331,11 @@ class SpeechService:
 
     def status(self):
         item = self.current
-        return {"backend": load()["playback"]["backend"], "avatar_connected": bool(self.primary),
+        cfg = load()["playback"]
+        reason = self.unavailable_reason(cfg)
+        return {"backend": cfg["backend"], "avatar_connected": bool(self.players),
+                "avatar_ready": bool(self.primary), "output_available": not reason,
+                "unavailable_reason": reason,
                 "players": len(self.players), "current": None if item is None else {
                     "speech_id": item.id, "state": item.state, "position": item.position}}
 

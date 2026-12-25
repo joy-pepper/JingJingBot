@@ -36,7 +36,8 @@ from .memory import Memory, conversation_key
 from .memory_maintenance import MemoryMaintenance
 from .persona import ensure_card, load_persona
 from .prompt_store import PromptStore, describe_tools, get_store
-from .prompt import build_messages, message_delivery_prompt, build_group_followup_messages, apply_related_memory
+from .prompt import (build_messages, message_delivery_prompt, speech_output_messages,
+                     build_group_followup_messages, apply_related_memory)
 from .session_context import timestamp, dated, prompt_snapshot, context_start
 from .context_config import load as load_context_config, resolve as resolve_context
 from .room import Room
@@ -228,47 +229,59 @@ class World:
         return str((self.persona or {}).get("name") or "角色")
 
     def _mod_section(self, name, section):
-        if isinstance(section, dict) and "file" in section:
-            return get_store(self.cfg).render("mods/" + name + "/" + section["file"],
-                                              name=self.display_name())
+        if isinstance(section, dict):
+            if "file" in section:
+                return get_store(self.cfg).render("mods/" + name + "/" + section["file"],
+                                                  name=self.display_name())
+            return str(section.get("text") or "")
         return str(section)
 
-    def mod_prompt_sections(self, scene: str = "") -> list:
+    def _collect_mod_prompt_sections(self, scene: str, position: str) -> list:
         out = []
-        prefixes = []
         for mod_name, module in getattr(self.mods, "mods", {}).items():
-            prefix = getattr(module, "prompt_prefix", None)
-            if callable(prefix):
-                try:
-                    text = prefix(scene)
-                except Exception:
-                    text = ""
-                if text:
-                    prefixes.append(str(text))
+            if position == "top":
+                # 动态前缀自行决定是否显示，便于模组描述关闭等运行状态。
+                prefix = getattr(module, "prompt_prefix", None)
+                if callable(prefix):
+                    try:
+                        text = prefix(scene)
+                        if text:
+                            out.append(str(text))
+                    except Exception:
+                        log.exception("mod prompt_prefix 失败：%s", mod_name)
             if not self._mod_active(module):
                 continue
             for section in getattr(module, "GLOBAL_SECTIONS", []) or []:
-                out.append(self._mod_section(mod_name, section))
+                if (section.get("position", "body") if isinstance(section, dict) else "body") == position:
+                    out.append(self._mod_section(mod_name, section))
             for section in getattr(module, "PROMPT_SECTIONS", []) or []:
                 if isinstance(section, dict):
-                    if section.get("scene") in (None, "", scene):
-                        out.append(self._mod_section(mod_name, section) if "file" in section
-                                   else str(section.get("text") or ""))
-                else:
+                    if section.get("position", "body") == position and section.get("scene") in (None, "", scene):
+                        out.append(self._mod_section(mod_name, section))
+                elif position == "body":
                     out.append(self._mod_section(mod_name, section))
         name = self.display_name()
-        for mod_name, module in (self.mods.mods or {}).items():
-            builder = getattr(module, "PROMPT_BUILDER", None)
-            if not callable(builder):
-                continue
-            try:
-                text = builder(self, scene)
-            except Exception:
-                log.exception("mod prompt 失败：%s", mod_name)
-                text = ""
-            if text:
-                out.append(str(text).replace("{name}", name))
-        return [s.replace("{name}", name) for s in (prefixes + out) if s]
+        if position == "body":
+            for mod_name, module in (self.mods.mods or {}).items():
+                builder = getattr(module, "PROMPT_BUILDER", None)
+                if not callable(builder):
+                    continue
+                try:
+                    text = builder(self, scene)
+                except Exception:
+                    log.exception("mod prompt 失败：%s", mod_name)
+                    text = ""
+                if text:
+                    out.append(str(text))
+        return [s.replace("{name}", name) for s in out if s.strip()]
+
+    def mod_prompt_sections(self, scene: str = "") -> list:
+        return self._collect_mod_prompt_sections(scene, "body")
+
+    def mod_prompt_prefixes(self, scene: str = "") -> list:
+        # 顶部分区独立于普通场景模板，由执行入口在每次重建提示词时重新采集。
+        return [{"role": "system", "content": text, "_prompt_section": "mod_prefix"}
+                for text in self._collect_mod_prompt_sections(scene, "top")]
 
     def _schemas(self, scene: str = ""):
         base = describe_tools(core_schemas(scene, self.mods.tools), get_store(self.cfg))
@@ -920,18 +933,23 @@ class World:
 
         toolbox.on_delivery = append_context
 
+        def dynamic_prompt_messages():
+            from .buffs import prompt_messages as buff_prompt_messages
+            return buff_prompt_messages(self.cfg, self.state) + speech_output_messages(self.cfg, self.speech)
+
         def rebuild_prompt(raw=None, updated_at=None):
             nonlocal prompt_messages, raw_prompt_messages, tools
             if raw is None:
                 raw = prompt_factory()
             updated_at = updated_at or getattr(raw, "updated_at", timestamp())
-            from .buffs import prompt_messages as buff_prompt_messages
-            raw_prompt_messages = [dict(m) for m in raw if m.get("role") == "system" and
-                                   m.get("_prompt_section") != "buffs"]
-            raw_prompt_messages.extend(buff_prompt_messages(self.cfg, self.state))
+            scene = ctx.get("scene") or (session.scene if session is not None else "")
+            raw_prompt_messages = self.mod_prompt_prefixes(scene)
+            raw_prompt_messages.extend(dict(m) for m in raw if m.get("role") == "system" and
+                                       m.get("_prompt_section") not in ("buffs", "speech_output", "mod_prefix"))
             # 与工具使用同一个默认目标；所有场景和恢复路径都说明实际的文字发送条件。
             raw_prompt_messages.append({"role": "system", "content": message_delivery_prompt(
                 self.cfg, toolbox.reply_to, toolbox.validate_target)})
+            raw_prompt_messages.extend(dynamic_prompt_messages())
             prompt_messages = prompt_snapshot(raw_prompt_messages, updated_at,
                                               session.name if session is not None else "")
             if session is not None:
@@ -940,15 +958,15 @@ class World:
             tools = self._schemas(ctx.get("scene", ""))
             toolbox.prompt_messages = prompt_messages
 
-        def refresh_buffs():
+        def refresh_dynamic_prompt():
             nonlocal raw_prompt_messages, prompt_messages
-            from .buffs import prompt_messages as buff_prompt_messages
-            current = buff_prompt_messages(self.cfg, self.state)
-            previous = [row for row in raw_prompt_messages if row.get("_prompt_section") == "buffs"]
+            sections = ("buffs", "speech_output")
+            current = dynamic_prompt_messages()
+            previous = [row for row in raw_prompt_messages if row.get("_prompt_section") in sections]
             if current == previous:
                 return
-            # 只替换临时效果分区；到期、移除、子 Session 添加均在下一次 LLM 请求前可见。
-            raw_prompt_messages = [row for row in raw_prompt_messages if row.get("_prompt_section") != "buffs"] + current
+            # 只替换动态状态分区；效果及音频接收器的变化在下一次 LLM 请求前可见。
+            raw_prompt_messages = [row for row in raw_prompt_messages if row.get("_prompt_section") not in sections] + current
             updated_at = timestamp()
             prompt_messages = prompt_snapshot(raw_prompt_messages, updated_at,
                                               session.name if session is not None else "")
@@ -1008,7 +1026,7 @@ class World:
             conv.extend(deferred_context)
             deferred_context.clear()
             changed = await checkpoint()
-            refresh_buffs()
+            refresh_dynamic_prompt()
             capture_recovery()
             return changed
 
@@ -1067,7 +1085,7 @@ class World:
                     break
                 if session.generation_interrupt().is_set():
                     continue
-            refresh_buffs()
+            refresh_dynamic_prompt()
             capture_recovery()
             if _fallback_state is not None:
                 _fallback_state.stage = "context_budget"

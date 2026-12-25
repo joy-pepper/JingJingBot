@@ -30,6 +30,8 @@ class ImageStore:
         self.daily_limit = daily_limit
         self.mounts: Dict[str, Path] = {}       # mod 名 → 它的图片目录
         self._hash_cache: Dict[tuple, str] = {}
+        self._describing: Dict[Path, int] = {}
+        self.revision = 0
         for sub in ("qq_temp", "items", "generated", ".meta"):
             (self.root / sub).mkdir(parents=True, exist_ok=True)
 
@@ -120,6 +122,7 @@ class ImageStore:
         meta["sha256"] = self.hash_of(path)
         mp = self.meta_path_for(path)
         mp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.revision += 1
         legacy = path.with_suffix(path.suffix + ".meta")
         if legacy.exists():
             try:
@@ -145,6 +148,7 @@ class ImageStore:
         path = self.root / sub / name
         if not path.exists():
             path.write_bytes(data)
+            self.revision += 1
         meta = self.meta_of(path) or {
             "id": short,
             "path": self.rel(path),
@@ -216,11 +220,13 @@ class ImageStore:
             try:
                 return self.resolve(meta.get("path") or "", must_exist=True)
             except ImageError:
-                return None
+                continue
         for mp in self.root.rglob("*.meta"):
             if mp.parent == self.root / ".meta":
                 continue
             path = Path(str(mp)[:-5])
+            if not path.is_file():
+                continue
             meta = self.meta_of(path)
             if meta.get("id") == image_id:
                 return path
@@ -264,6 +270,9 @@ class ImageStore:
     def used_today(self) -> int:
         return int(self._usage().get(datetime.now().strftime("%Y-%m-%d"), 0))
 
+    def is_describing(self, path: Path) -> bool:
+        return path in self._describing
+
     async def describe(self, path: Path, force: bool = False) -> Dict[str, Any]:
         path = Path(path).resolve()
         meta = self.meta_of(path)
@@ -277,7 +286,14 @@ class ImageStore:
             raise ImageError("视觉模型没配置")
         if self.used_today() >= self.daily_limit:
             raise ImageError("今天看得够多了（上限 %d）" % self.daily_limit)
-        result = await self.vlm.describe(path)
+        # 正在进行的识图还会写回元数据，任务结束后再允许删除原图。
+        self._describing[path] = self._describing.get(path, 0) + 1
+        try:
+            result = await self.vlm.describe(path)
+        finally:
+            self._describing[path] -= 1
+            if not self._describing[path]:
+                self._describing.pop(path)
         self._bump_usage()
         meta["vlm"] = {
             "status": "done",

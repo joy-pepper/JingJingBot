@@ -12,7 +12,7 @@ from config import ConfigError
 from world.buffs import BuffError, definitions, prompt_messages, settings_of
 from world.config import WorldConfig
 from world.engine import World
-from world.item_templates import _validate
+from world.item_templates import validate_item
 from world import items
 from world.jobs import Job
 from world.mods import ModContext
@@ -227,9 +227,9 @@ class BuffItemAndSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_template_rejects_invalid_buff_and_preview_does_not_apply_it(self):
         data = dict(name='饮料',use_effect={'buff':buff(duration=0)})
         with self.assertRaises(BuffError):
-            _validate(data,self.world.mods,self.world.images)
+            validate_item(data,self.world.mods,self.world.images)
         data['use_effect']['buff']=buff()
-        _validate(data,self.world.mods,self.world.images)
+        validate_item(data,self.world.mods,self.world.images)
         self.assertEqual(self.world.state.buffs.active(),[])
 
     async def test_effect_child_returns_actual_results_and_reports_noop(self):

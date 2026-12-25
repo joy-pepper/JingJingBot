@@ -120,8 +120,11 @@ def mount(hub, app):
                     try:
                         data = json.loads(message.data)
                         if isinstance(data, dict):
-                            speech.report(ident, data.get("speech_id"), data.get("type"),
-                                          data.get("position", 0), data.get("duration", 0), data.get("error", ""))
+                            if data.get("type") == "ready":
+                                await speech.player_ready(ident, data.get("ready"))
+                            else:
+                                speech.report(ident, data.get("speech_id"), data.get("type"),
+                                              data.get("position", 0), data.get("duration", 0), data.get("error", ""))
                     except (ValueError, TypeError):
                         await ws.close(code=1008, message=b"invalid report")
                 elif message.type in (web.WSMsgType.CLOSE, web.WSMsgType.CLOSED, web.WSMsgType.ERROR):

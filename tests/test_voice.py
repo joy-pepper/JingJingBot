@@ -69,7 +69,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.scheduler.stop)
         self.commands = []
 
-    async def player(self, behavior=None):
+    async def player(self, behavior=None, *, ready=True):
         ident = ""
 
         async def send(command):
@@ -77,6 +77,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             if behavior:
                 await behavior(ident, command)
         ident = await self.world.speech.attach(send)
+        if ready:
+            await self.world.speech.player_ready(ident, True)
         return ident
 
     async def completed_player(self):
@@ -174,6 +176,72 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未连接", result["reason"])
         self.world.tts.synth_asset.assert_not_awaited()
 
+    async def test_connected_avatar_must_confirm_playback_before_synthesis(self):
+        ident = await self.player(ready=False)
+        result = await self.world.speech.speak("你好")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("尚未确认", result["reason"])
+        self.assertTrue(self.world.speech.status()["avatar_connected"])
+        self.assertFalse(self.world.speech.status()["avatar_ready"])
+        self.world.tts.synth_asset.assert_not_awaited()
+        self.assertFalse(self.world.memory.speech_since())
+        await self.world.speech.player_ready(ident, True)
+        self.assertTrue(self.world.speech.status()["output_available"])
+        await self.world.speech.player_ready(ident, False)
+        self.assertFalse(self.world.speech.status()["output_available"])
+
+    async def test_receiver_loss_cancels_synthesis_even_with_unready_observer(self):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        async def synth(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        self.world.tts.synth_asset = synth
+        ident = await self.player()
+        await self.player(ready=False)
+        task = asyncio.create_task(self.world.speech.speak("你好"))
+        await asyncio.wait_for(started.wait(), 1)
+        await self.world.speech.detach(ident)
+        result = await asyncio.wait_for(task, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(self.world.memory.speech_since())
+        self.assertFalse(self.world.speech.primary)
+
+    async def test_ready_observer_takes_over_inflight_synthesis(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        async def synth(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return self.asset
+        self.world.tts.synth_asset = synth
+        ident = await self.player()
+        observer = await self.completed_player()
+        task = asyncio.create_task(self.world.speech.speak("你好"))
+        await asyncio.wait_for(started.wait(), 1)
+        await self.world.speech.detach(ident)
+        self.assertEqual(self.world.speech.primary, observer)
+        release.set()
+        result = await asyncio.wait_for(task, 1)
+        self.assertEqual(result["status"], "completed")
+
+    async def test_output_prompt_refreshes_between_llm_rounds(self):
+        requests = []
+        async def turn(messages, **kwargs):
+            requests.append(str(messages))
+            if len(requests) == 1:
+                await self.completed_player()
+                return {"tool_calls": [tc("think", text="测试")]}
+            return {"tool_calls": []}
+        self.world.llm.turn = turn
+        await self.world._run([{"role": "system", "content": "测试场景"},
+                               {"role": "user", "content": "测试输入"}],
+                              ctx={"scene": "tick"}, rounds=2)
+        self.assertIn("【语音输出】当前无可用音频接收器", requests[0])
+        self.assertNotIn("当前无可用音频接收器", requests[1])
+
     async def test_interrupt_reports_word_position_and_stale_reports_are_ignored(self):
         playing = asyncio.Event()
         async def behavior(ident, command):
@@ -237,9 +305,19 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             report("started", 0, 1)
             report("completed", 1, 1)
         self.world.speech.speaker.play = play
-        result = await self.world.speech.speak("你好")
+        with patch("sounddevice.query_devices", return_value={"max_output_channels": 2}) as query:
+            result = await self.world.speech.speak("你好")
+            query.assert_called_once_with(7, kind="output")
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["backend"], "speaker")
+
+    async def test_speaker_device_unavailable_skips_synthesis(self):
+        self.settings["playback"].update(backend="speaker", device=7)
+        with patch("sounddevice.query_devices", side_effect=RuntimeError("设备不存在")):
+            result = await self.world.speech.speak("你好")
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("设备不存在", result["reason"])
+        self.world.tts.synth_asset.assert_not_awaited()
 
     async def test_player_disconnect_fails_active_speech_and_promotes_observer(self):
         playing = asyncio.Event()
@@ -516,7 +594,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response_.status, 403)
         ws = await client.ws_connect("/api/speech/player?token=" + hub.token)
         hello = await ws.receive_json()
-        self.assertTrue(hello["active"])
+        self.assertFalse(hello["active"])
+        await ws.send_json({"type": "ready", "ready": True})
+        self.assertTrue((await ws.receive_json())["active"])
         task = asyncio.create_task(self.world.speech.speak("你好"))
         command = await ws.receive_json()
         self.assertEqual(command["type"], "play")

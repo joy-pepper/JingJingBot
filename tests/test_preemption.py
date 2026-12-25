@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -64,6 +65,9 @@ class PreemptionTests(unittest.IsolatedAsyncioTestCase):
         requests = []
         status = ["角色未在直播"]
         self.world.mod_status_lines = lambda: list(status)
+        prefix = ["抢占前顶部提示"]
+        self.world.mods.mods["top_test"] = SimpleNamespace(
+            prompt_prefix=lambda scene: prefix[0])
 
         async def stream(payload, on_reasoning, progress):
             requests.append(deepcopy(payload["messages"]))
@@ -80,6 +84,7 @@ class PreemptionTests(unittest.IsolatedAsyncioTestCase):
 
         async def urgent(session):
             status[:] = ["角色正在直播；最近切换：2026-11-26T12:00:00+08:00"]
+            prefix[:] = ["抢占后顶部提示"]
             self.world.persona = dict(self.world.persona, traits=["刷新后的人物偏好"])
             self.world.memory.remember("中断期间新增记忆")
             self.world.memory.log("say", "中断期间新增聊天", {"conversation": "test"})
@@ -102,13 +107,18 @@ class PreemptionTests(unittest.IsolatedAsyncioTestCase):
         for text in ("角色正在直播", "刷新后的人物偏好", "中断期间新增记忆", "中断期间新增聊天"):
             self.assertIn(text, prompt)
         self.assertNotIn("角色未在直播", prompt)
+        self.assertIn("抢占前顶部提示", requests[0][0]["content"])
+        self.assertLess(prompt.index("抢占后顶部提示"), prompt.index("【人设】"))
+        self.assertEqual(prompt.count("抢占后顶部提示"), 1)
+        self.assertNotIn("抢占前顶部提示", prompt)
+        self.assertNotIn("抢占前顶部提示", "\n".join(m["content"] for m in original.messages))
         self.assertNotIn("仅此一次的原始任务", prompt)
         first_context = next(m for m in requests[0] if "【Session 上下文开始】" in m["content"])
         resumed_context = next(m for m in requests[1] if "【Session 上下文开始】" in m["content"])
         self.assertEqual(first_context, resumed_context)
         self.assertIn(original.context_started_at, resumed_context["content"])
         self.assertIn(original.prompt_updated_at, prompt)
-        self.assertLess(prompt.index("提示词更新时间"), prompt.index("【Session 提示词结束】"))
+        self.assertEqual(prompt.splitlines()[-2], "【提示词更新时间：" + original.prompt_updated_at + "】")
         self.assertTrue(all(m["role"] != "system" for m in original.messages))
         context = "\n".join(m["content"] for m in original.messages)
         for text in ("已经生成的半句话", "先处理左边", "中断/挂起时间", "恢复时间"):
@@ -187,6 +197,44 @@ class PreemptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order, ["middle", "resumed"])
         self.assertIn("2026-11-25T23:59:58+08:00", context[0]["content"])
         self.assertTrue(self.created[0].resumed_at)
+
+    async def test_event_wait_rebuilds_the_same_sessions_top_prompt(self):
+        mod = SimpleNamespace(
+            PROMPT_SECTIONS=[{"scene": "test", "position": "top", "text": "挂起前顶部提示"}])
+        self.world.mods.mods["top_test"] = mod
+        parked = asyncio.Event()
+        requests = []
+
+        async def turn(messages, **kwargs):
+            requests.append(deepcopy(messages))
+            if len(requests) == 1:
+                return {"tool_calls": [call("await_frame", "frame-call")]}
+            return {"content": "完成", "tool_calls": []}
+
+        async def execute(toolbox, name, args):
+            toolbox.control.wait_for_event("top-frame")
+            parked.set()
+            return "操作已提交"
+
+        self.runners["task"] = self.engine
+        self.world.llm.turn = turn
+        with patch.object(Toolbox, "execute", execute):
+            self.scheduler.schedule("task", None)
+            await asyncio.wait_for(parked.wait(), 2)
+            session = self.created[0]
+            mod.PROMPT_SECTIONS[0]["text"] = "挂起后顶部提示"
+            self.world.sessions.resume("top-frame", "收到新画面", session.job_id)
+            await asyncio.wait_for(session.done.wait(), 2)
+
+        self.assertEqual(len(self.created), 1)
+        self.assertEqual(len(requests), 2)
+        self.assertIn("挂起前顶部提示", requests[0][0]["content"])
+        prompt = requests[1][0]["content"]
+        self.assertLess(prompt.index("挂起后顶部提示"), prompt.index("【人设】"))
+        self.assertEqual(prompt.count("挂起后顶部提示"), 1)
+        self.assertNotIn("挂起前顶部提示", prompt)
+        self.assertIn("收到新画面", "\n".join(m["content"] for m in session.messages))
+        self.assertTrue(all(m["role"] != "system" for m in session.messages))
 
     async def test_same_priority_does_not_interrupt(self):
         ready = asyncio.Event()

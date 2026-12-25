@@ -120,6 +120,12 @@ class Segmenter:
 
 
 class Speaker:
+    def check_device(self, device):
+        """合成前检查所选设备，实际打开输出流仍在播放时完成。"""
+        import sounddevice as sd
+        if not sd.query_devices(device, kind="output")["max_output_channels"]:
+            raise RuntimeError("设备没有音频输出通道")
+
     async def play(self, path, device, report):
         import sounddevice as sd
         import soundfile as sf

@@ -13,6 +13,7 @@ from config import ConfigError, ROOT, load_app, load_secrets
 
 from .config import load_config
 from .engine import World
+from .image_cleanup import cleanup_loop as cleanup_images
 from .remote_access import load_remote
 from .scheduler import Scheduler
 from .shutdown import shutdown_step
@@ -54,6 +55,7 @@ async def serve(cfg, trace, enabled_channels=None, stop=None, *, remote=None, re
     world.scheduler = scheduler
     hub = None
     audio_cleanup = None
+    image_cleanup = None
     transports = []
     try:
         transports = world.mods.create_channels(scheduler.submit, enabled_channels)
@@ -76,6 +78,8 @@ async def serve(cfg, trace, enabled_channels=None, stop=None, *, remote=None, re
         world.memory.start_search()
         world.maintenance.start()
         audio_cleanup = asyncio.create_task(world.tts.cleanup_loop(), name="audio-cleanup")
+        image_cleanup = asyncio.create_task(
+            cleanup_images(world.images, ROOT, cfg.room_dir), name="image-cleanup")
         await (stop if stop is not None else asyncio.Event()).wait()
     finally:
         # 先停止外部入口，再停调度和维护，最后关闭 World 的共享资源。
@@ -108,6 +112,10 @@ async def serve(cfg, trace, enabled_channels=None, stop=None, *, remote=None, re
                         with shutdown_step("临时语音清理任务"):
                             audio_cleanup.cancel()
                             await asyncio.gather(audio_cleanup, return_exceptions=True)
+                    if image_cleanup is not None:
+                        with shutdown_step("临时图片清理任务"):
+                            image_cleanup.cancel()
+                            await asyncio.gather(image_cleanup, return_exceptions=True)
                     await world.close()
 
 

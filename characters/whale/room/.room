@@ -1,0 +1,11 @@
+{
+  "width": 1280,
+  "height": 720,
+  "background": "image/room_background.png",
+  "placeable": {
+    "x": 116,
+    "y": 92,
+    "w": 1048,
+    "h": 536
+  }
+}

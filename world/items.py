@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import secrets
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -115,7 +116,17 @@ def load(path: Path) -> Optional[Dict[str, Any]]:
 def save(path: Path, data: Dict[str, Any]) -> Dict[str, Any]:
     item = normalize(data, fallback_name=path.stem)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(item, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 保存失败时保留原物品文件，避免扣次数失败后只剩空文件。
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w",
+                                         suffix=".tmp", delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(item, output, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return item
 
 
@@ -311,6 +322,26 @@ async def use(path: Path, toolbox, params: Optional[Dict[str, Any]] = None) -> s
     if item["uses"] == 0:
         return "%s用不了" % title(item)
     effect = item.get("use_effect") or {}
+    spawn_plan = None
+    if "spawn" in effect:
+        from .item_templates import (instance_payloads, load_catalog, resolve_template,
+                                     spawn_spec, validate_item)
+        world = getattr(toolbox, "world", None) or getattr(getattr(toolbox, "mods", None), "world", None)
+        mods = getattr(toolbox, "mods", None)
+        images = getattr(toolbox, "images", None)
+        try:
+            destination, count, key, data = spawn_spec(effect["spawn"])
+            if key:
+                cfg = getattr(world, "cfg", None)
+                if cfg is None or mods is None:
+                    raise ItemError("当前无法读取物品模板")
+                data = resolve_template(load_catalog(cfg, mods, images), mods, key)
+            else:
+                validate_item(data, mods, images)
+            payloads, actual = instance_payloads(data, count)
+            spawn_plan = destination, key, payloads, actual < count
+        except (ItemError, ValueError, TypeError, OverflowError, OSError) as exc:
+            return "%s用不了：%s；物品未消耗，效果未执行。" % (title(item), exc)
     if "buff" in effect:
         try:
             # 在调用模组或执行任何效果前检查，参数/容量失败不扣次数，也不先发生其他效果。
@@ -336,7 +367,12 @@ async def use(path: Path, toolbox, params: Optional[Dict[str, Any]] = None) -> s
         try:
             outcome = fn(ctx, item, merged) or {}
             if hasattr(outcome, "__await__"):
+                before_use = (item["id"], item["uses"], item["amount"])
                 outcome = await outcome
+                if spawn_plan is not None:
+                    current = load(path)
+                    if current is None or (current["id"], current["uses"], current["amount"]) != before_use:
+                        return "%s在模组执行期间已改变；本次未生成产物、未扣次数。" % title(item)
         except Exception:
             log.exception("mod 执行失败")
             return "%s使用失败：%s 执行出错，无法确认是否产生部分效果；物品次数未扣除。" % (title(item), effect["mod"])
@@ -375,43 +411,66 @@ async def use(path: Path, toolbox, params: Optional[Dict[str, Any]] = None) -> s
         except BuffError as exc:
             # 模组调用期间可能有别的操作占满容量，不能把检查时可用当成最终成功。
             return "\n".join(filter(None, ["物品：%s" % title(item), mod_text, "buff 未施加：%s；物品次数未扣除。" % exc]))
+    spawn_notes = []
+    consumed_note = ""
+    if spawn_plan is not None:
+        destination, key, payloads, limited = spawn_plan
+        mailbox = destination == "mailbox"
+        sender = label(item)
+        root = toolbox.room.root
+        target = root / "邮箱" if mailbox else path.parent
+        placed = []
+        try:
+            placed = create_instances(root, target, payloads, sender=sender if mailbox else "",
+                                      mailbox=mailbox)
+            # 固定产物写入后立即结算来源，之后的自由效果可能挂起或被打断。
+            if consume:
+                consumed_note = _consume(path, item)
+            else:
+                save(path, item)
+        except (ItemError, OSError, ValueError) as exc:
+            discard_instances(placed)
+            return "\n".join(filter(None, ["物品：%s" % title(item), mod_text, *buff_notes,
+                                          "产物生成失败：%s；物品次数未扣除。" % exc]))
+        if mailbox:
+            record_mail(placed, sender, key, getattr(world, "trace", None))
+        spawn_notes = ["%s「%s」（%s）→ %s" % (
+            "寄送了" if mailbox else "生成了", label(data), describe(data),
+            placed_path.relative_to(root).as_posix()) for placed_path, data in placed]
+        if limited:
+            spawn_notes.append("不可堆叠，最多生成 3 个。")
     if not consume:
-        save(path, item)
-        details = "\n".join(filter(None, [mod_text, *buff_notes])) or "使用完成，未消耗物品。"
+        if spawn_plan is None:
+            save(path, item)
+        details = "\n".join(filter(None, [mod_text, *buff_notes, *spawn_notes])) or "使用完成，未消耗物品。"
         return "物品：%s\n%s" % (title(item), details)
 
     if isinstance(params, dict) and params and not effect.get("mod"):
         import json as _json
         mod_text = (mod_text + "\n操作参数：" + _json.dumps(params, ensure_ascii=False)).strip()
-    notes = buff_notes + await _apply(item, toolbox, path, mod_text)
+    notes = buff_notes + spawn_notes + await _apply(item, toolbox, path, mod_text)
     if mod_text:
         notes.insert(0, mod_text)
     notes.insert(0, "用掉了 1 个%s" % title(item) if item["stackable"] and item["uses"] > 0
                  else "用了%s" % title(item))
 
-    if item["stackable"]:
-        if item["uses"] < 0:
-            save(path, item)
-            return "\n".join(n for n in notes if n) or "%s用了一下" % title(item)
-        item["amount"] -= 1
-        if item["amount"] <= 0:
-            _drop(path)
-            notes.append("%s用完了，没了" % title(item))
-        else:
-            save(path, item)
-            notes.append("%s还剩 ×%d" % (title(item), item["amount"]))
-    else:
-        if item["uses"] > 0:
-            item["uses"] -= 1
-            if item["uses"] <= 0:
-                _drop(path)
-                notes.append("%s用完了，没了" % title(item))
-            else:
-                save(path, item)
-                notes.append("%s还能用 %d 次" % (title(item), item["uses"]))
-        else:
-            save(path, item)          # uses < 0：无限次，但改动要落盘
+    notes.append(_consume(path, item) if spawn_plan is None else consumed_note)
     return "\n".join(n for n in notes if n) or "%s用掉了，好像没什么反应" % title(item)
+
+
+def _consume(path, item):
+    if item["uses"] < 0:
+        save(path, item)
+        return ""
+    field = "amount" if item["stackable"] else "uses"
+    item[field] -= 1
+    if item[field] <= 0:
+        path.unlink(missing_ok=True)
+        return "%s用完了，没了" % title(item)
+    save(path, item)
+    if item["stackable"]:
+        return "%s还剩 ×%d" % (title(item), item["amount"])
+    return "%s还能用 %d 次" % (title(item), item["uses"])
 
 
 def find_by_id(root: Path, item_id: str):
@@ -422,32 +481,80 @@ def find_by_id(root: Path, item_id: str):
 
 def spawn(root: Path, folder: str, data: Dict[str, Any]) -> str:
     """在指定目录里生成一件新物品（物品效果专用）。"""
-    payload = dict(data or {})
-    payload.setdefault("created_at", datetime.now().astimezone().isoformat())
-    item = normalize(payload)
-    item["id"] = new_id(root)
-    base = folder.strip("/") if folder else ""
-    target_dir = (root / base) if base else root
+    [(path, item)] = create_instances(root, root / (folder or "").strip("/"), [data])
+    return "生成了「%s」（%s）→ %s" % (
+        label(item), describe(item), path.relative_to(root).as_posix())
+
+
+def create_instances(root, target_dir, payloads, *, sender="", mailbox=False):
+    """批量创建独立实例；中途失败时清理本批已写入的文件。"""
     try:
         target_dir.resolve().relative_to(root.resolve())
     except ValueError:
         raise ItemError("放不到房间外面去")
 
-    path = target_dir / ("%s%s" % (item["name"], SUFFIX))
-    index = 2
-    while path.exists():
-        path = target_dir / ("%s(%d)%s" % (item["name"], index, SUFFIX))
-        index += 1
+    batch = []
+    for data in payloads:
+        payload = dict(data or {})
+        if sender and not payload.get("from"):
+            payload["from"] = sender
+        payload.setdefault("created_at", datetime.now().astimezone().isoformat())
+        item = normalize(payload)
+        item["id"] = new_id(root)
+        batch.append((item, json.dumps(item, ensure_ascii=False, indent=2)))
+    if not mailbox:
+        paths = list(root.rglob("*"))
+        total = sum(p.stat().st_size for p in paths if p.is_file())
+        if total + sum(len(text.encode("utf-8")) for _, text in batch) > 5 * 1024 * 1024:
+            raise ItemError("房间放不下了")
+        if len(paths) + len(batch) > 201:
+            raise ItemError("房间里的东西太多了")
 
-    total = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
-    if total + len(json.dumps(item, ensure_ascii=False)) > 5 * 1024 * 1024:
-        raise ItemError("房间放不下了")
-    if len(list(root.rglob("*"))) > 200:
-        raise ItemError("房间里的东西太多了")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    placed = []
+    try:
+        for item, text in batch:
+            stem = re.sub(r'[\\/:*?"<>|]', "", item["name"]).strip() or "无名物品"
+            index = 1
+            while True:
+                suffix = "" if index == 1 else ("_%d" if mailbox else "(%d)") % index
+                path = target_dir / (stem + suffix + SUFFIX)
+                try:
+                    output = path.open("x", encoding="utf-8")
+                except FileExistsError:
+                    index += 1
+                    continue
+                placed.append((path, item))
+                with output:
+                    output.write(text)
+                break
+    except OSError:
+        discard_instances(placed)
+        raise
+    return placed
 
-    save(path, item)
-    return "生成了「%s」（%s）→ %s" % (
-        label(item), describe(item), path.relative_to(root).as_posix())
+
+def discard_instances(placed):
+    for path, _ in placed:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.exception("回滚生成的物品失败：%s", path.name)
+
+
+def record_mail(placed, sender="", template_id="", trace=None):
+    for path, item in placed:
+        try:
+            ledger = path.parent / "物品记录（自动）.md"
+            stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+            with ledger.open("a", encoding="utf-8") as fh:
+                line = "- %s  %s 寄来了「%s」（%s）→ %s" % (
+                    stamp, sender or "有人", label(item), describe(item), path.name)
+                fh.write(line + ("（预设 %s）" % template_id if template_id else "") + "\n")
+        except OSError:
+            log.exception("写邮箱台账失败")
+        if trace is not None:
+            trace.event("（收到物品）%s" % label(item))
 
 
 def _rename(path: Path, name: str) -> Path:

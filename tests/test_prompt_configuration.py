@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from config import ConfigError, ROOT
@@ -252,6 +253,55 @@ class PromptConfigurationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(row["key"] == "source:mods/sample/scene.md" for row in preview))
         self.assertTrue(all(row.get("sources") for row in preview))
         self.assertTrue(any(str(self.cfg.persona_file) in row["sources"] for row in preview))
+
+    async def test_top_prompts_use_scene_order_and_shared_template_snapshot(self):
+        module = self.world.mods.mods["sample"]
+        module.GLOBAL_SECTIONS = [{"text": "全局顶部", "position": "top"}]
+        module.PROMPT_SECTIONS = [
+            {"scene": "c2c", "file": "scene.md", "position": "top"},
+            {"scene": "group_followup", "text": "群跟进顶部", "position": "top"},
+            {"scene": "sample_review", "text": "模组场景顶部", "position": "top"},
+            {"text": "普通模组正文"},
+        ]
+        module.prompt_prefix = lambda scene: "动态顶部" if scene == "c2c" else ""
+        module.JOB_SPECS = {"sample_job": lambda world, payload: None}
+        module.SCENE_FLAGS = {"sample_flags": {}}
+        self.world.mods.mods["second"] = SimpleNamespace(
+            GLOBAL_SECTIONS=[{"text": "第二模组顶部", "position": "top"}])
+        self.world.mods._register_extensions()
+        self.world.reload_persona()
+        self.assertEqual(self.world.mod_prompt_sections("c2c"), ["普通模组正文"])
+        preview = {row["key"]: row["text"] for row in sections(self.world)}
+        private = preview["c2c"]
+        ordered = ["动态顶部", "全局顶部", "默认模组提示", "第二模组顶部", "【人设】", "普通模组正文"]
+        self.assertEqual([private.index(text) for text in ordered],
+                         sorted(private.index(text) for text in ordered))
+        self.assertTrue(all(private.count(text) == 1 for text in ordered))
+        self.assertIn("第二模组顶部", preview["group"])
+        self.assertNotIn("默认模组提示", preview["group"])
+        self.assertNotIn("动态顶部", preview["group"])
+        self.assertLess(preview["group_followup"].index("群跟进顶部"), preview["group_followup"].index("【人设】"))
+        self.assertNotIn("群跟进顶部", preview["group"])
+        self.assertLess(preview["sample_review"].index("模组场景顶部"), preview["sample_review"].index("【人设】"))
+        self.assertIn("sample_job", preview)
+        self.assertIn("sample_flags", preview)
+        self.assertNotIn("全局顶部", preview["hourly"])
+
+        (self.mods / "sample/prompts/scene.md").write_text("重载后的顶部 [[var:name]]", encoding="utf-8")
+        self.world.reload_persona()
+        preview = next(row["text"] for row in sections(self.world) if row["key"] == "c2c")
+        self.assertIn("重载后的顶部", preview)
+        self.assertNotIn("默认模组提示", preview)
+        module.is_active = lambda: False
+        self.assertEqual([row["content"] for row in self.world.mod_prompt_prefixes("c2c")],
+                         ["动态顶部", "第二模组顶部"])
+
+    async def test_invalid_prompt_position_fails_snapshot_validation(self):
+        old_store = self.cfg._prompts
+        self.world.mods.mods["sample"].PROMPT_SECTIONS[0]["position"] = "unknown"
+        with self.assertRaisesRegex(ConfigError, "position"):
+            self.world.reload_persona()
+        self.assertIs(self.cfg._prompts, old_store)
 
     async def test_reload_command_reports_error_and_preserves_loaded_card(self):
         self.world.relations.owner = "owner"

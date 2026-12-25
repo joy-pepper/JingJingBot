@@ -156,6 +156,9 @@ class ModRegistry:
         for name, module in self.mods.items():
             references = list(getattr(module, "PROMPT_SECTIONS", []) or [])
             references += list(getattr(module, "GLOBAL_SECTIONS", []) or [])
+            for section in references:
+                if isinstance(section, dict) and section.get("position", "body") not in ("body", "top"):
+                    raise ConfigError(f"模组 {name} 的提示词 position 必须为 body 或 top")
             references += list((getattr(module, "TOOL_NOTES", {}) or {}).values())
             for section in references:
                 if isinstance(section, dict) and "file" in section:
@@ -204,6 +207,20 @@ class ModRegistry:
 
     def job_spec(self, scene: str):
         return self._job_specs.get(scene)
+
+    def job_scenes(self) -> tuple:
+        return tuple(self._job_specs)
+
+    def prompt_scenes(self) -> tuple:
+        """直接运行 Session 的模组也可以声明提示词场景，无需注册 JOB_SPECS。"""
+        scenes = dict.fromkeys((*self.job_scenes(), *self._scene_flags))
+        for module in self.mods.values():
+            for section in getattr(module, "PROMPT_SECTIONS", []) or []:
+                if isinstance(section, dict):
+                    scene = section.get("scene")
+                    if isinstance(scene, str) and scene.strip():
+                        scenes.setdefault(scene, None)
+        return tuple(scenes)
 
     def _tool_active(self, owner: str) -> bool:
         module = self.mods.get(owner)

@@ -71,10 +71,10 @@ mod/my_mod/
 | `WEB_ACTIONS` | `{动作名: handler(payload)}`，供已有通用 Web API 调用 |
 | `WEB_ROUTES` | `WebRoute` 列表，注册页面、资源、HTTP 或 WebSocket |
 | `CHANNELS` | `{渠道名: factory(world, submit)}`，返回 Transport |
-| `PROMPT_SECTIONS`、`GLOBAL_SECTIONS` | 场景或全局提示词段落 |
+| `PROMPT_SECTIONS`、`GLOBAL_SECTIONS` | 场景或全局提示词段落，支持 `position: "top"` |
 | `PROMPT_BUILDER(world, scene)` | 动态提示词文本 |
 | `TOOL_NOTES` | 修改已有工具说明，不新增工具和执行能力 |
-| `prompt_prefix(scene)`、`status_lines()` | 提示词前缀、简短模组状态 |
+| `prompt_prefix(scene)`、`status_lines()` | 动态顶部提示词、简短模组状态 |
 | `is_active()` | 模组运行模式；用于提示词与新模型工具的激活检查 |
 | `IMAGES=True`、`IMAGE_DIR` | 挂载模组图片目录，默认 image/ |
 | `SETUP(world)` | 加载时同步初始化；此时 Scheduler 尚不可用 |
@@ -338,6 +338,34 @@ NapCat 通过 CHANNELS、COMMANDS、TOOLS 与模组提示词接入 OneBot 11。�
 ```
 
 文件内使用 `[[var:name]]`，必须与 manifest 的占位符列表一致。通过 PROMPT_SECTIONS / GLOBAL_SECTIONS / TOOL_NOTES 的 `{"file":...}` 引用，或调用 `mod_text(NAME, "scene.md", world, name="...")`。新工具 description 模板支持人物名 `[[var:name]]`，其他参数不能依赖一次工具调用来填入说明。
+
+### 顶部提示词
+
+对需要在角色人设和核心行为规则之前呈现的模组指令，可以在已有声明中设置 `position="top"`。省略时使用 `body`，在普通模组提示词区域显示。
+
+```python
+PROMPT_SECTIONS = [
+    {"scene": "game", "file": "important.md", "position": "top"},
+    {"scene": "game", "file": "scene.md"},
+]
+
+GLOBAL_SECTIONS = [
+    {"text": "这里填写全局提示内容", "position": "top"},
+]
+```
+
+通过 `file` 使用的模板需要在模组的 manifest 中注册，读取与重载沿用 PromptStore。`PROMPT_SECTIONS` 中的 `scene` 用于限定角色执行场景，`group_followup` 可单独限定群跟进判断。`GLOBAL_SECTIONS` 对所有角色执行场景生效。
+
+动态顶部内容使用 `prompt_prefix(scene)`，返回字符串，返回空字符串即可省略。此回调由模组自行决定是否展示当前运行状态。静态声明在模组处于激活状态时生效。多个模组的顶部内容按加载顺序和声明顺序拼装。
+
+```python
+def prompt_prefix(scene):
+    if scene == "game":
+        return "这里填写当前游戏状态对应的提示"
+    return ""
+```
+
+顶部内容由统一执行入口装配在 Session 头部之后和核心提示词之前，首次执行及抢占、事件等待、计时等待恢复时均重新读取。它属于当前提示词快照，计入正常上下文预算，按声明内容直接显示。后台记忆整理使用各自的专用提示词。通过 `/prompts` 可查看内核与模组场景的通用提示词预览，场景入口来自 `JOB_SPECS`、`SCENE_FLAGS` 和 `PROMPT_SECTIONS` 中显式声明的场景。直接实现 Session handler 的模组也可以通过提示词场景声明获得预览入口。自行组装模型请求的模组仍由自身决定最终提示词内容。
 
 `%persona reload` 会先读取并校验整个提示词快照，成功后一次替换。新工具说明文件也参与校验；失败保留旧快照。模组不应绕过 PromptStore 在每次调用时自行读取提示词文件。
 

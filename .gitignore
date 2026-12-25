@@ -17,7 +17,7 @@ logs/
 audio/
 
 # ---- 运行时数据（她的记忆、房间、审计） ----
-# 角色运行数据继续忽略，仅公开 whale 的三个人物卡文件。
+# 角色运行数据继续忽略，仅公开 whale 的人物卡和三份房间模板文件。
 characters/**
 !/characters/whale/
 !/characters/whale/brain/
@@ -25,9 +25,14 @@ characters/**
 !/characters/whale/brain/persona/persona.json
 !/characters/whale/brain/persona/interaction.md
 !/characters/whale/brain/persona/behavior.md
+!/characters/whale/room/
+!/characters/whale/room/.room
+!/characters/whale/room/.character
+!/characters/whale/room/邮箱/
+!/characters/whale/room/邮箱/.furniture
 /brain/
 **/brain/memory/*.db*
-room/
+/room/
 data/
 /models/
 /image/qq_temp/

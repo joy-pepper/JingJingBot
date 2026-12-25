@@ -1,0 +1,12 @@
+{
+  "position": [
+    1080,
+    140
+  ],
+  "size": [
+    100,
+    100
+  ],
+  "image": "image/furniture/mailbox.png",
+  "is_show_contents": false
+}

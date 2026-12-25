@@ -15,6 +15,7 @@
     "target_status",
     "target_detail"
   ],
+  "speech_unavailable.md": ["reason"],
   "tools/who_is.md": ["queried_at", "subject", "scope", "character", "facts", "tags", "notes", "events"],
   "relationships/summary.md": ["subject", "scope", "character", "facts", "tags", "notes", "events"],
   "relationships/guidance.md": [],

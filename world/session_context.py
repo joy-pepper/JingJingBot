@@ -96,8 +96,8 @@ def prompt_snapshot(messages, updated_at, name="", extra=""):
     if extra:
         body += "\n" + extra
     return [{"role": "system", "content":
-             "【Session 提示词开始】\n【提示词更新时间：%s】\n%s\n【Session 提示词结束】" %
-             (updated_at, with_session(name, body))}]
+             "【Session 提示词开始】\n%s\n【提示词更新时间：%s】\n【Session 提示词结束】" %
+             (with_session(name, body), updated_at)}]
 
 
 def context_start(started_at):
